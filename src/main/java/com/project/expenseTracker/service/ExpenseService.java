@@ -11,6 +11,7 @@ import com.project.expenseTracker.exception.InvalidRequestException;
 import com.project.expenseTracker.exception.ResourceNotFoundException;
 import com.project.expenseTracker.repository.*;
 import lombok.AllArgsConstructor;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDate;
@@ -423,7 +424,8 @@ public class ExpenseService {
 
         // Fetch expenses with cursor pagination (limit + 1 to detect if there are more items)
         List<Expense> expenses = expenseRepository.findFeedWithCursor(
-                userId, monthId, cursor, fromDate, toDate, categoryId, eventId
+                userId, monthId, cursor, fromDate, toDate, categoryId, eventId,
+                PageRequest.of(0, limit + 1)
         );
 
         // Check if there are more items

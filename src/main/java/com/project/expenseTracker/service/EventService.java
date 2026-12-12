@@ -1,19 +1,25 @@
 package com.project.expenseTracker.service;
 
 import com.project.expenseTracker.dto.EventDto;
+import com.project.expenseTracker.dto.ExpenseDto;
+import com.project.expenseTracker.dto.SavingDto;
 import com.project.expenseTracker.entity.Category;
 import com.project.expenseTracker.entity.Event;
 import com.project.expenseTracker.entity.Expense;
+import com.project.expenseTracker.entity.Saving;
 import com.project.expenseTracker.entity.User;
 import com.project.expenseTracker.exception.ResourceNotFoundException;
 import com.project.expenseTracker.repository.EventRepository;
 import com.project.expenseTracker.repository.ExpenseRepository;
+import com.project.expenseTracker.repository.SavingRepository;
 import com.project.expenseTracker.repository.UserRepository;
 import lombok.AllArgsConstructor;
 import org.springframework.stereotype.Service;
 
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 
 @Service
 @AllArgsConstructor
@@ -22,6 +28,7 @@ public class EventService {
     private final EventRepository EventRepository;
     private final UserRepository userRepository;
     private final ExpenseRepository expenseRepository;
+    private final SavingRepository savingRepository;
 
     public long createEvent(EventDto EventDto){
         User user = userRepository.findById(EventDto.getUserId())
@@ -46,7 +53,29 @@ public class EventService {
 
     public List<EventDto> getEventByUserId(Long userId){
         List<Event> events = EventRepository.findByUserId(userId);
-        return events.stream().map(EventService::mapEntityToDto).toList();
+        if (events.isEmpty()) {
+            return Collections.emptyList();
+        }
+
+        List<Long> eventIds = events.stream().map(Event::getId).toList();
+        Map<Long, List<ExpenseDto>> expensesByEventId = expenseRepository.findAllByEventIdInWithDetails(eventIds).stream()
+                .collect(Collectors.groupingBy(
+                        e -> e.getEvent().getId(),
+                        Collectors.mapping(ExpenseService::mapEntityToDTo, Collectors.toList())
+                ));
+        Map<Long, List<SavingDto>> savingsByEventId = savingRepository.findAllByEventIdInWithDetails(eventIds).stream()
+                .collect(Collectors.groupingBy(
+                        s -> s.getEvent().getId(),
+                        Collectors.mapping(SavingService::mapEntityToDTo, Collectors.toList())
+                ));
+
+        return events.stream().map(event -> EventDto.builder()
+                .id(event.getId())
+                .name(event.getName())
+                .userId(event.getUser() != null ? event.getUser().getId() : null)
+                .expenses(expensesByEventId.getOrDefault(event.getId(), Collections.emptyList()))
+                .savings(savingsByEventId.getOrDefault(event.getId(), Collections.emptyList()))
+                .build()).toList();
     }
 
     public List<EventDto> getEvents(Long userId){

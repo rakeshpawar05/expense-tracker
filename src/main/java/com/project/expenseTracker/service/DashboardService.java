@@ -7,6 +7,7 @@ import com.project.expenseTracker.entity.Expense;
 import com.project.expenseTracker.entity.Month;
 import com.project.expenseTracker.entity.User;
 import com.project.expenseTracker.exception.ResourceNotFoundException;
+import com.project.expenseTracker.repository.ExpenseRepository;
 import com.project.expenseTracker.repository.UserRepository;
 import lombok.AllArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -22,6 +23,7 @@ public class DashboardService {
     private final UserRepository userRepository;
     private final MonthService monthService;
     private final ExpenseService expenseService;
+    private final ExpenseRepository expenseRepository;
 
     /**
      * Get complete dashboard data for a user in a specific month
@@ -49,8 +51,8 @@ public class DashboardService {
 
         Month month = monthOptional.get();
 
-        // Get all expenses for the month
-        List<Expense> monthExpenses = month.getExpenses() != null ? month.getExpenses() : new ArrayList<>();
+        // Get all expenses for the month in a single JOIN FETCH query (avoids lazy N+1 category/event lookups)
+        List<Expense> monthExpenses = expenseRepository.findAllByMonthIdInWithDetails(List.of(month.getId()));
         
         // Calculate totals
         Double totalEarning = month.getEarning() != null ? month.getEarning() : 0.0;

@@ -1,6 +1,7 @@
 package com.project.expenseTracker.repository;
 
 import com.project.expenseTracker.entity.Expense;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.stereotype.Repository;
@@ -19,9 +20,10 @@ public interface ExpenseRepository extends JpaRepository<Expense, Long> {
 
     @Query("""
     select e from Expense e
-    join Month m on m.id=e.month.id
-    left join Category c on c.id=e.category.id
-    left join Event ev on ev.id=e.event.id
+    join fetch e.month m
+    left join fetch e.category c
+    left join fetch e.event ev
+    join fetch e.user u
     where (:monthNum is null or m.monthNum=:monthNum)
     and (:yearNum is null or m.yearNum=:yearNum)
     and (:categoryName is null or lower(cast(c.name as string))=lower(cast(:categoryName as string)))
@@ -37,9 +39,10 @@ public interface ExpenseRepository extends JpaRepository<Expense, Long> {
 
     @Query("""
     select e from Expense e
-    join Month m on m.id=e.month.id
-    left join Category c on c.id=e.category.id
-    left join Event ev on ev.id=e.event.id
+    join fetch e.month m
+    left join fetch e.category c
+    left join fetch e.event ev
+    join fetch e.user u
     where e.user.id=:userId
     and (:monthId is null or e.month.id=:monthId)
     and (:cursor is null or e.date < :cursor)
@@ -50,12 +53,14 @@ public interface ExpenseRepository extends JpaRepository<Expense, Long> {
     order by e.date desc
     """)
     List<Expense> findFeedWithCursor(Long userId, Long monthId, String cursor, String fromDate, 
-                                     String toDate, Long categoryId, Long eventId);
+                                     String toDate, Long categoryId, Long eventId, Pageable pageable);
 
     @Query("""
     select e from Expense e
-    join Month m on m.id=e.month.id
-    left join Category c on c.id=e.category.id
+    join fetch e.month m
+    left join fetch e.category c
+    left join fetch e.event ev
+    join fetch e.user u
     where e.user.id=:userId
     and (:monthId is null or e.month.id=:monthId)
     and (:categoryName is null or lower(cast(c.name as string))=lower(cast(:categoryName as string)))
@@ -90,4 +95,24 @@ public interface ExpenseRepository extends JpaRepository<Expense, Long> {
     where m.id in :monthIds
     """)
     List<Expense> findAllByMonthIdInWithDetails(List<Long> monthIds);
+
+    @Query("""
+    select e from Expense e
+    join fetch e.month m
+    join fetch e.category c
+    left join fetch e.event ev
+    join fetch e.user u
+    where c.id in :categoryIds
+    """)
+    List<Expense> findAllByCategoryIdInWithDetails(List<Long> categoryIds);
+
+    @Query("""
+    select e from Expense e
+    join fetch e.month m
+    left join fetch e.category c
+    join fetch e.event ev
+    join fetch e.user u
+    where ev.id in :eventIds
+    """)
+    List<Expense> findAllByEventIdInWithDetails(List<Long> eventIds);
 }

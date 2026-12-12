@@ -1,6 +1,7 @@
 package com.project.expenseTracker.service;
 
 import com.project.expenseTracker.dto.CategoryDto;
+import com.project.expenseTracker.dto.ExpenseDto;
 import com.project.expenseTracker.dto.SavingDto;
 import com.project.expenseTracker.entity.Category;
 import com.project.expenseTracker.entity.Expense;
@@ -9,6 +10,7 @@ import com.project.expenseTracker.entity.User;
 import com.project.expenseTracker.exception.ResourceNotFoundException;
 import com.project.expenseTracker.repository.CategoryRepository;
 import com.project.expenseTracker.repository.ExpenseRepository;
+import com.project.expenseTracker.repository.SavingRepository;
 import com.project.expenseTracker.repository.UserRepository;
 import lombok.AllArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -16,6 +18,8 @@ import org.springframework.stereotype.Service;
 import java.time.YearMonth;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 
 @Service
 @AllArgsConstructor
@@ -25,6 +29,7 @@ public class CategoryService {
     private UserRepository userRepository;
     private MonthService monthService;
     private ExpenseRepository expenseRepository;
+    private SavingRepository savingRepository;
 
     public Long createCategory(CategoryDto categoryDto){
         User user = userRepository.findById(categoryDto.getUserId()).orElseThrow(
@@ -54,7 +59,39 @@ public class CategoryService {
             return Collections.emptyList();
         }
         List<Category> categories = categoryRepository.findByUserIdAndMonthYearNumAndMonthMonthNum(userId, yearMonth.getYear(), yearMonth.getMonthValue());
-        return categories.stream().map(CategoryService::mapEntityToDto).toList();
+        if (categories.isEmpty()) {
+            return Collections.emptyList();
+        }
+
+        List<Long> categoryIds = categories.stream().map(Category::getId).toList();
+        Map<Long, List<Expense>> expensesByCatId = expenseRepository.findAllByCategoryIdInWithDetails(categoryIds).stream()
+                .collect(Collectors.groupingBy(e -> e.getCategory().getId()));
+        Map<Long, List<com.project.expenseTracker.entity.Saving>> savingsByCatId = savingRepository.findAllByCategoryIdInWithDetails(categoryIds).stream()
+                .collect(Collectors.groupingBy(s -> s.getCategory().getId()));
+
+        return categories.stream().map(category -> {
+            Long monthId = category.getMonth().getId();
+            List<ExpenseDto> catExpenses = expensesByCatId.getOrDefault(category.getId(), Collections.emptyList()).stream()
+                    .filter(e -> e.getMonth() != null && monthId.equals(e.getMonth().getId()))
+                    .map(ExpenseService::mapEntityToDTo)
+                    .toList();
+            List<SavingDto> catSavings = savingsByCatId.getOrDefault(category.getId(), Collections.emptyList()).stream()
+                    .filter(s -> s.getMonth() != null && monthId.equals(s.getMonth().getId()))
+                    .map(SavingService::mapEntityToDTo)
+                    .toList();
+
+            return CategoryDto.builder()
+                    .id(category.getId())
+                    .name(category.getName())
+                    .monthName(category.getMonth().getName() + "," + category.getMonth().getYear())
+                    .yearMonth(category.getMonth().getYearNum() != null && category.getMonth().getMonthNum() != null
+                            ? YearMonth.of(category.getMonth().getYearNum(), category.getMonth().getMonthNum())
+                            : null)
+                    .userId(category.getUser().getId())
+                    .expenses(catExpenses)
+                    .savings(catSavings)
+                    .build();
+        }).toList();
     }
 
     public int getAmountById(Long id) {

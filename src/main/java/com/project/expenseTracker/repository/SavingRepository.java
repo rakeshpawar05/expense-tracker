@@ -19,8 +19,10 @@ public interface SavingRepository extends JpaRepository<Saving, Long> {
 
     @Query("""
     select e from Saving e
-    join Month m on m.id=e.month.id
-    left join Category c on c.id=e.category.id
+    join fetch e.month m
+    left join fetch e.category c
+    left join fetch e.event ev
+    join fetch e.user u
     where (:monthNum is null or m.monthNum=:monthNum)
     and (:yearNum is null or m.yearNum=:yearNum)
     and (:categoryName is null or lower(cast(c.name as string))=lower(cast(:categoryName as string)))
@@ -28,6 +30,26 @@ public interface SavingRepository extends JpaRepository<Saving, Long> {
     and (:userId is null or e.user.id=:userId)
     """)
     List<Saving> findByFilters(Long userId, Integer monthNum,Integer yearNum, String categoryName, String savingName);
+
+    @Query("""
+    select s from Saving s
+    join fetch s.month m
+    join fetch s.category c
+    left join fetch s.event ev
+    join fetch s.user u
+    where c.id in :categoryIds
+    """)
+    List<Saving> findAllByCategoryIdInWithDetails(List<Long> categoryIds);
+
+    @Query("""
+    select s from Saving s
+    join fetch s.month m
+    left join fetch s.category c
+    join fetch s.event ev
+    join fetch s.user u
+    where ev.id in :eventIds
+    """)
+    List<Saving> findAllByEventIdInWithDetails(List<Long> eventIds);
 
     List<Saving> findByMonthName(String monthName);
     List<Saving> findByCategoryNameIgnoreCase(String categoryName);

@@ -16,6 +16,7 @@ import com.project.expenseTracker.entity.Expense;
 import com.project.expenseTracker.entity.Month;
 import com.project.expenseTracker.repository.CategoryRepository;
 import com.project.expenseTracker.repository.EventRepository;
+import com.project.expenseTracker.repository.ExpenseRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
@@ -38,6 +39,7 @@ public class AIService {
     private final MonthService monthService;
     private final CategoryRepository categoryRepository;
     private final EventRepository eventRepository;
+    private final ExpenseRepository expenseRepository;
     private final AIIntentService aiIntentService;
     private final AIResponseService aiResponseService;
 
@@ -52,9 +54,10 @@ public class AIService {
         if (request.getUserId() != null) {
             try {
                 YearMonth ym = request.getYearMonth() != null ? request.getYearMonth() : YearMonth.from(LocalDate.parse(effectiveDate));
-                Optional<Month> mOpt = monthService.getMonthByUserIdAndYearMonth(request.getUserId(), ym);
-                if (mOpt.isPresent() && mOpt.get().getCategories() != null) {
-                    availableCategories = mOpt.get().getCategories().stream()
+                List<Category> monthCats = categoryRepository.findByUserIdAndMonthYearNumAndMonthMonthNum(
+                        request.getUserId(), ym.getYear(), ym.getMonthValue());
+                if (monthCats != null) {
+                    availableCategories = monthCats.stream()
                             .map(Category::getName)
                             .toList();
                 }
@@ -98,26 +101,24 @@ public class AIService {
         final Category resolvedCat = targetCat;
         final String finalCatName = resolvedCat != null ? resolvedCat.getName() : (categoryName != null ? categoryName : "General");
 
-        List<Expense> catExpenses = Collections.emptyList();
-        Month currentMonth = null;
+        Month currentMonth = resolvedCat != null
+                ? resolvedCat.getMonth()
+                : monthService.getMonthByUserIdAndYearMonth(userId, targetYm).orElse(null);
+
+        List<Expense> monthAllExpenses = currentMonth != null
+                ? expenseRepository.findAllByMonthIdInWithDetails(List.of(currentMonth.getId()))
+                : Collections.emptyList();
+
+        List<Expense> catExpenses;
         if (resolvedCat != null) {
-            currentMonth = resolvedCat.getMonth();
-            final Month catMonth = resolvedCat.getMonth();
-            catExpenses = resolvedCat.getExpenses() != null
-                    ? resolvedCat.getExpenses().stream()
-                            .filter(e -> e.getMonth() == catMonth)
-                            .toList()
-                    : Collections.emptyList();
+            Long catId = resolvedCat.getId();
+            catExpenses = monthAllExpenses.stream()
+                    .filter(e -> e.getCategory() != null && catId.equals(e.getCategory().getId()))
+                    .toList();
         } else {
-            Optional<Month> mOpt = monthService.getMonthByUserIdAndYearMonth(userId, targetYm);
-            if (mOpt.isPresent()) {
-                currentMonth = mOpt.get();
-                catExpenses = currentMonth.getExpenses() != null
-                        ? currentMonth.getExpenses().stream()
-                                .filter(e -> e.getCategory() != null && e.getCategory().getName().equalsIgnoreCase(finalCatName))
-                                .toList()
-                        : Collections.emptyList();
-            }
+            catExpenses = monthAllExpenses.stream()
+                    .filter(e -> e.getCategory() != null && e.getCategory().getName().equalsIgnoreCase(finalCatName))
+                    .toList();
         }
 
         Double currentSpent = catExpenses.stream().mapToDouble(e -> e.getAmount() != null ? e.getAmount() : 0.0).sum();
@@ -131,8 +132,8 @@ public class AIService {
         Double largestAmount = largest != null && largest.getAmount() != null ? largest.getAmount().doubleValue() : 0.0;
 
         Double monthIncome = currentMonth != null && currentMonth.getEarning() != null ? currentMonth.getEarning() : 0.0;
-        Double totalMonthExpenses = currentMonth != null && currentMonth.getExpenses() != null
-                ? currentMonth.getExpenses().stream().mapToDouble(e -> e.getAmount() != null ? e.getAmount() : 0.0).sum()
+        Double totalMonthExpenses = currentMonth != null
+                ? monthAllExpenses.stream().mapToDouble(e -> e.getAmount() != null ? e.getAmount() : 0.0).sum()
                 : currentSpent;
 
         Double percentOfExpenses = totalMonthExpenses > 0 ? (currentSpent / totalMonthExpenses) * 100.0 : 0.0;
@@ -149,10 +150,10 @@ public class AIService {
 
         Double prevSpent = 0.0;
         Double pctChange = null;
-        if (prevCat != null && prevCat.getExpenses() != null) {
-            final Month prevMonth = prevCat.getMonth();
-            prevSpent = prevCat.getExpenses().stream()
-                    .filter(e -> e.getMonth() == prevMonth)
+        if (prevCat != null) {
+            Long prevMonthId = prevCat.getMonth().getId();
+            prevSpent = expenseRepository.findAllByCategoryIdInWithDetails(List.of(prevCat.getId())).stream()
+                    .filter(e -> e.getMonth() != null && prevMonthId.equals(e.getMonth().getId()))
                     .mapToDouble(e -> e.getAmount() != null ? e.getAmount() : 0.0)
                     .sum();
             if (prevSpent > 0) {
@@ -209,8 +210,8 @@ public class AIService {
         final Event event = targetEvent;
         String finalEventName = event != null ? event.getName() : (eventName != null ? eventName : "Event");
 
-        List<Expense> expenses = (event != null && event.getExpenses() != null)
-                ? event.getExpenses()
+        List<Expense> expenses = event != null
+                ? expenseRepository.findAllByEventIdInWithDetails(List.of(event.getId()))
                 : Collections.emptyList();
 
         Double totalSpent = expenses.stream()
@@ -297,8 +298,25 @@ public class AIService {
         Optional<Month> currentMonthOpt = monthService.getMonthByUserIdAndYearMonth(userId, currentYm);
         Optional<Month> previousMonthOpt = monthService.getMonthByUserIdAndYearMonth(userId, previousYm);
 
-        List<Expense> currentExpenses = currentMonthOpt.map(Month::getExpenses).orElse(Collections.emptyList());
-        List<Expense> previousExpenses = previousMonthOpt.map(Month::getExpenses).orElse(Collections.emptyList());
+        List<Long> monthIds = new ArrayList<>();
+        currentMonthOpt.ifPresent(m -> monthIds.add(m.getId()));
+        previousMonthOpt.ifPresent(m -> {
+            if (!monthIds.contains(m.getId())) monthIds.add(m.getId());
+        });
+
+        List<Expense> combinedExpenses = monthIds.isEmpty()
+                ? Collections.emptyList()
+                : expenseRepository.findAllByMonthIdInWithDetails(monthIds);
+
+        Long currentMonthId = currentMonthOpt.map(Month::getId).orElse(null);
+        Long previousMonthId = previousMonthOpt.map(Month::getId).orElse(null);
+
+        List<Expense> currentExpenses = currentMonthId == null
+                ? Collections.emptyList()
+                : combinedExpenses.stream().filter(e -> e.getMonth() != null && currentMonthId.equals(e.getMonth().getId())).toList();
+        List<Expense> previousExpenses = previousMonthId == null
+                ? Collections.emptyList()
+                : combinedExpenses.stream().filter(e -> e.getMonth() != null && previousMonthId.equals(e.getMonth().getId())).toList();
 
         Double currentSpent = currentExpenses.stream()
                 .mapToDouble(e -> e.getAmount() != null ? e.getAmount() : 0.0)
@@ -479,7 +497,7 @@ public class AIService {
         }
 
         Month month = monthOpt.get();
-        List<Expense> expenses = month.getExpenses() != null ? month.getExpenses() : Collections.emptyList();
+        List<Expense> expenses = expenseRepository.findAllByMonthIdInWithDetails(List.of(month.getId()));
         Double totalEarning = month.getEarning() != null ? month.getEarning() : 0.0;
         Double totalExpense = expenses.stream()
                 .mapToDouble(e -> e.getAmount() != null ? e.getAmount() : 0.0)
