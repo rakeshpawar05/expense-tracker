@@ -84,8 +84,20 @@ public class MonthService {
         return id;
     }
 
+    private static String formatMonthTitleCase(java.time.Month month) {
+        if (month == null) return null;
+        String raw = month.name();
+        return raw.substring(0, 1).toUpperCase() + raw.substring(1).toLowerCase();
+    }
+
     private Month mapDtoToEntity(Month existingMonth, MonthDto monthDto, User user){
-        String name = monthDto.getName() != null ? getMonthName(monthDto.getName()) : (monthDto.getYearMonth() != null ? monthDto.getYearMonth().getMonth().name() : null);
+        String rawName = monthDto.getName() != null ? getMonthName(monthDto.getName()) : null;
+        if (monthDto.getYearMonth() != null && (rawName == null || rawName.isBlank() || rawName.matches("\\d{4}-\\d{2}"))) {
+            rawName = formatMonthTitleCase(monthDto.getYearMonth().getMonth());
+        } else if (rawName == null && monthDto.getYearMonth() != null) {
+            rawName = formatMonthTitleCase(monthDto.getYearMonth().getMonth());
+        }
+        String name = rawName;
         int year = monthDto.getYearMonth() != null ? monthDto.getYearMonth().getYear()
                 : (monthDto.getName() != null && monthDto.getName().contains(",") ? Integer.parseInt(monthDto.getName().split(",")[1]) : java.time.LocalDate.now().getYear());
         int yearNum = monthDto.getYearMonth() != null ? monthDto.getYearMonth().getYear() : year;
@@ -112,9 +124,14 @@ public class MonthService {
     }
 
     public static MonthDto mapEntityToDto(Month month){
+        String displayName = month.getName();
+        if ((displayName == null || displayName.isBlank() || displayName.matches("\\d{4}-\\d{2}"))
+                && month.getMonthNum() != null) {
+            displayName = formatMonthTitleCase(java.time.Month.of(month.getMonthNum()));
+        }
         return MonthDto.builder()
                 .id(month.getId())
-                .name(month.getName() + (month.getYear() != null ? "," + month.getYear() : ""))
+                .name(displayName + (month.getYear() != null ? "," + month.getYear() : ""))
                 .yearMonth(month.getYearNum() != null && month.getMonthNum() != null
                         ? YearMonth.of(month.getYearNum(), month.getMonthNum())
                         : null)

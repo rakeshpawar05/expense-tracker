@@ -38,14 +38,27 @@ public class ExpenseService {
                 () -> new ResourceNotFoundException("User not found")
         );
 
-        Optional<Month> monthOptional = monthService.getMonthByUserIdAndYearMonth(expenseDto.getUserId(), expenseDto.getYearMonth());
+        YearMonth targetYearMonth = expenseDto.getYearMonth();
+        if (expenseDto.getDate() != null && !expenseDto.getDate().isBlank()) {
+            try {
+                targetYearMonth = YearMonth.from(LocalDate.parse(expenseDto.getDate()));
+            } catch (Exception ignored) {
+            }
+        }
+
+        Optional<Month> monthOptional = monthService.getMonthByUserIdAndYearMonth(expenseDto.getUserId(), targetYearMonth);
 
         Month month;
         if (monthOptional.isEmpty()) {
+            String autoMonthName = expenseDto.getMonthName();
+            if ((autoMonthName == null || autoMonthName.isBlank()) && targetYearMonth != null) {
+                String rawMonth = targetYearMonth.getMonth().name();
+                autoMonthName = rawMonth.substring(0, 1).toUpperCase() + rawMonth.substring(1).toLowerCase() + "," + targetYearMonth.getYear();
+            }
             Long monthId = monthService.createMonth(MonthDto.builder()
-                    .name(expenseDto.getMonthName())
+                    .name(autoMonthName)
                     .userId(user.getId())
-                    .yearMonth(expenseDto.getYearMonth())
+                    .yearMonth(targetYearMonth)
                     .earning(0.0) // Default earning
                     .build());
             month = monthRepository.findById(monthId).orElseThrow(
@@ -63,8 +76,8 @@ public class ExpenseService {
                 Long categoryId = categoryService.createCategory(CategoryDto.builder()
                         .name(expenseDto.getCategoryName())
                         .userId(user.getId())
-                        .monthName(expenseDto.getMonthName())
-                        .yearMonth(expenseDto.getYearMonth())
+                        .monthName(month.getName() + "," + month.getYear())
+                        .yearMonth(targetYearMonth)
                         .build());
                 category = categoryRepository.findById(categoryId);
             }
