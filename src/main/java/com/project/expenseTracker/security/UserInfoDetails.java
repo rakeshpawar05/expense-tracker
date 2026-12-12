@@ -13,12 +13,18 @@ public class UserInfoDetails implements UserDetails {
     private final Long userId;
     private String username; // Changed from 'name' to 'username' for clarity
     private String password;
+    private final boolean enabled;
     private List<GrantedAuthority> authorities;
 
     public UserInfoDetails(Long userId, String email, String password) {
+        this(userId, email, password, true);
+    }
+
+    public UserInfoDetails(Long userId, String email, String password, boolean enabled) {
         this.userId = userId;
         this.username = email;
         this.password = password;
+        this.enabled = enabled;
         this.authorities = List.of(new SimpleGrantedAuthority("USER"));
     }
 
@@ -26,6 +32,7 @@ public class UserInfoDetails implements UserDetails {
         this.userId = null;
         this.username = userInfo.getEmail(); // Assuming 'name' is used as 'username'
         this.password = userInfo.getPassword();
+        this.enabled = true;
         this.authorities = List.of(new SimpleGrantedAuthority("USER"));
     }
 
@@ -65,6 +72,6 @@ public class UserInfoDetails implements UserDetails {
 
     @Override
     public boolean isEnabled() {
-        return true; // Implement your logic if you need this
+        return enabled;
     }
 }

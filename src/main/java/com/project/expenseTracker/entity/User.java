@@ -28,6 +28,14 @@ public class User {
     @Column(nullable = false)
     private String password;
 
+    @Builder.Default
+    @Column(name = "email_verified", nullable = false)
+    private boolean emailVerified = false;
+
+    @Builder.Default
+    @Column(name = "account_enabled", nullable = false)
+    private boolean accountEnabled = true;
+
 //    private Double earning;
 
     @JsonBackReference
