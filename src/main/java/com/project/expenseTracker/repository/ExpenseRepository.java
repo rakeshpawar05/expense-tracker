@@ -14,6 +14,7 @@ public interface ExpenseRepository extends JpaRepository<Expense, Long> {
 
     List<Expense> findByMonthId(Long monthId);
     List<Expense> findByEventId(Long eventId);
+    long countByUserId(Long userId);
 
     List<Expense> findByCategoryId(Long categoryId);
 

@@ -1,12 +1,19 @@
 package com.project.expenseTracker.service;
 
 import com.project.expenseTracker.dto.AuthRequest;
+import com.project.expenseTracker.dto.UpdatePasswordRequest;
+import com.project.expenseTracker.dto.UpdateProfileRequest;
 import com.project.expenseTracker.dto.UserDomainDto;
 import com.project.expenseTracker.dto.UserDto;
+import com.project.expenseTracker.dto.UserProfileDto;
 import com.project.expenseTracker.dto.UserResponseDto;
 import com.project.expenseTracker.entity.User;
 import com.project.expenseTracker.exception.DuplicateResourceException;
+import com.project.expenseTracker.exception.InvalidRequestException;
 import com.project.expenseTracker.exception.ResourceNotFoundException;
+import com.project.expenseTracker.repository.ExpenseRepository;
+import com.project.expenseTracker.repository.MonthRepository;
+import com.project.expenseTracker.repository.SubscriptionRepository;
 import com.project.expenseTracker.repository.UserRepository;
 import com.project.expenseTracker.security.SecurityUtils;
 import com.project.expenseTracker.security.UserInfoDetails;
@@ -16,6 +23,7 @@ import org.springframework.context.annotation.Lazy;
 import org.springframework.security.core.userdetails.UserDetails;
 import org.springframework.security.core.userdetails.UserDetailsService;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
+import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 
 import java.util.Collections;
@@ -33,6 +41,19 @@ public class UserService implements UserDetailsService {
     @Autowired
     @Lazy
     private SecurityUtils securityUtils;
+
+    @Autowired
+    @Lazy
+    private PasswordEncoder passwordEncoder;
+
+    @Autowired
+    private MonthRepository monthRepository;
+
+    @Autowired
+    private ExpenseRepository expenseRepository;
+
+    @Autowired
+    private SubscriptionRepository subscriptionRepository;
 
     @Override
     public UserDetails loadUserByUsername(String username) throws UsernameNotFoundException {
@@ -69,8 +90,51 @@ public class UserService implements UserDetailsService {
 
         return UserResponseDto.builder()
                 .name(userDetail.get().getName())
+                .email(userDetail.get().getEmail())
                 .userId(userDetail.get().getId())
                 .token(token)
+                .build();
+    }
+
+    public UserProfileDto getUserProfile(Long userId) {
+        securityUtils.verifyUserAccess(userId);
+        User user = repository.findById(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
+        return buildProfileDto(user);
+    }
+
+    public UserProfileDto updateProfile(Long userId, UpdateProfileRequest request) {
+        securityUtils.verifyUserAccess(userId);
+        User user = repository.findById(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
+        user.setName(request.getName().trim());
+        User saved = repository.save(user);
+        return buildProfileDto(saved);
+    }
+
+    public void updatePassword(Long userId, UpdatePasswordRequest request) {
+        securityUtils.verifyUserAccess(userId);
+        User user = repository.findById(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
+        if (!passwordEncoder.matches(request.getCurrentPassword(), user.getPassword())) {
+            throw new InvalidRequestException("Current password is incorrect");
+        }
+        if (passwordEncoder.matches(request.getNewPassword(), user.getPassword())) {
+            throw new InvalidRequestException("New password must be different from your current password");
+        }
+        user.setPassword(passwordEncoder.encode(request.getNewPassword()));
+        repository.save(user);
+    }
+
+    private UserProfileDto buildProfileDto(User user) {
+        Long uid = user.getId();
+        return UserProfileDto.builder()
+                .userId(uid)
+                .name(user.getName())
+                .email(user.getEmail())
+                .totalMonths(monthRepository.countByUserId(uid))
+                .totalExpenses(expenseRepository.countByUserId(uid))
+                .totalSubscriptions(subscriptionRepository.countByUserId(uid))
                 .build();
     }
 

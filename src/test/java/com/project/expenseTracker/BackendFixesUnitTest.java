@@ -4,9 +4,13 @@ import com.project.expenseTracker.dto.CategoryDto;
 import com.project.expenseTracker.dto.EventDto;
 import com.project.expenseTracker.dto.ExpenseDto;
 import com.project.expenseTracker.dto.ExpenseSearchResponseDto;
+import com.project.expenseTracker.dto.UpdatePasswordRequest;
+import com.project.expenseTracker.dto.UpdateProfileRequest;
+import com.project.expenseTracker.dto.UserProfileDto;
 import com.project.expenseTracker.entity.*;
 import com.project.expenseTracker.exception.DuplicateResourceException;
 import com.project.expenseTracker.exception.GlobalExceptionHandler;
+import com.project.expenseTracker.exception.InvalidRequestException;
 import com.project.expenseTracker.repository.*;
 import com.project.expenseTracker.security.SecurityUtils;
 import com.project.expenseTracker.security.UserInfoDetails;
@@ -24,6 +28,8 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.BadCredentialsException;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
+import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
+import org.springframework.test.util.ReflectionTestUtils;
 
 import java.time.YearMonth;
 import java.util.List;
@@ -43,6 +49,7 @@ class BackendFixesUnitTest {
     @Mock private UserRepository userRepository;
     @Mock private EventRepository eventRepository;
     @Mock private SavingRepository savingRepository;
+    @Mock private SubscriptionRepository subscriptionRepository;
     @Mock private MonthService monthService;
     @Mock private CategoryService categoryService;
 
@@ -209,5 +216,50 @@ class BackendFixesUnitTest {
         order.verify(savingRepository).deleteByMonthId(15L);
         order.verify(categoryRepository).deleteByMonthId(15L);
         order.verify(monthRepository).deleteById(15L);
+    }
+
+    @Test
+    void userService_profileAndPasswordUpdate_validatesAndUpdates() {
+        UserService userService = new UserService();
+        BCryptPasswordEncoder encoder = new BCryptPasswordEncoder();
+        SecurityUtils utils = new SecurityUtils();
+
+        ReflectionTestUtils.setField(userService, "repository", userRepository);
+        ReflectionTestUtils.setField(userService, "securityUtils", utils);
+        ReflectionTestUtils.setField(userService, "passwordEncoder", encoder);
+        ReflectionTestUtils.setField(userService, "monthRepository", monthRepository);
+        ReflectionTestUtils.setField(userService, "expenseRepository", expenseRepository);
+        ReflectionTestUtils.setField(userService, "subscriptionRepository", subscriptionRepository);
+
+        User user = User.builder()
+                .id(1L)
+                .name("Old Name")
+                .email("rakesh@example.com")
+                .password(encoder.encode("secret123"))
+                .build();
+
+        when(userRepository.findById(1L)).thenReturn(Optional.of(user));
+        when(userRepository.save(any(User.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(monthRepository.countByUserId(1L)).thenReturn(6L);
+        when(expenseRepository.countByUserId(1L)).thenReturn(42L);
+        when(subscriptionRepository.countByUserId(1L)).thenReturn(3L);
+
+        UserProfileDto updated = userService.updateProfile(1L, new UpdateProfileRequest("  Rakesh Pawar  "));
+        assertEquals("Rakesh Pawar", updated.getName());
+        assertEquals("rakesh@example.com", updated.getEmail());
+        assertEquals(6L, updated.getTotalMonths());
+        assertEquals(42L, updated.getTotalExpenses());
+        assertEquals(3L, updated.getTotalSubscriptions());
+
+        assertThrows(InvalidRequestException.class, () ->
+                userService.updatePassword(1L, new UpdatePasswordRequest("wrongpass", "newpass123"))
+        );
+
+        assertThrows(InvalidRequestException.class, () ->
+                userService.updatePassword(1L, new UpdatePasswordRequest("secret123", "secret123"))
+        );
+
+        userService.updatePassword(1L, new UpdatePasswordRequest("secret123", "newpass123"));
+        assertTrue(encoder.matches("newpass123", user.getPassword()));
     }
 }

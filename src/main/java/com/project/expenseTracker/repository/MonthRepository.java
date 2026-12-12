@@ -10,6 +10,7 @@ import java.util.Optional;
 
 public interface MonthRepository extends JpaRepository<Month, Long> {
     List<Month> findByUserId(Long userId);
+    long countByUserId(Long userId);
 
     Optional<Month> findByNameAndYearAndUserId(String name, Integer year, Long userId);
 
