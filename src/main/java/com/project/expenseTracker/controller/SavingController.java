@@ -2,6 +2,7 @@ package com.project.expenseTracker.controller;
 
 import com.project.expenseTracker.dto.SavingDto;
 import com.project.expenseTracker.service.SavingService;
+import jakarta.validation.Valid;
 import lombok.AllArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 
@@ -29,12 +30,12 @@ public class SavingController {
     }
 
     @PostMapping
-    public long createSaving(@RequestBody SavingDto savingDto){
+    public long createSaving(@Valid @RequestBody SavingDto savingDto){
         return savingService.createSaving(savingDto);
     }
 
     @PutMapping("/{id}")
-    public SavingDto updateSaving(@RequestBody SavingDto savingDto, @PathVariable("id") Long id){
+    public SavingDto updateSaving(@Valid @RequestBody SavingDto savingDto, @PathVariable("id") Long id){
         return savingService.updateSaving(savingDto, id);
     }
 

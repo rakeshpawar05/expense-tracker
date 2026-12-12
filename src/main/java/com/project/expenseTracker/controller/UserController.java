@@ -6,6 +6,7 @@ import com.project.expenseTracker.dto.UserDto;
 import com.project.expenseTracker.dto.UserResponseDto;
 import com.project.expenseTracker.security.JwtService;
 import com.project.expenseTracker.service.UserService;
+import jakarta.validation.Valid;
 import lombok.AllArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.security.authentication.AuthenticationManager;
@@ -27,13 +28,13 @@ public class UserController {
     private PasswordEncoder encoder;
 
     @PostMapping("/auth/register")
-    public String addNewUser(@RequestBody UserDto userDto) {
+    public String addNewUser(@Valid @RequestBody UserDto userDto) {
         userDto.setPassword(encoder.encode(userDto.getPassword()));
         return userService.addUser(userDto);
     }
 
     @PostMapping("/auth/login")
-    public UserResponseDto authenticateAndGetToken(@RequestBody AuthRequest authRequest) {
+    public UserResponseDto authenticateAndGetToken(@Valid @RequestBody AuthRequest authRequest) {
         Authentication authentication = authenticationManager.authenticate(
                 new UsernamePasswordAuthenticationToken(authRequest.getUserName(), authRequest.getPassword())
         );

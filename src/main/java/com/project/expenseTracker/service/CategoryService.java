@@ -7,11 +7,14 @@ import com.project.expenseTracker.entity.Category;
 import com.project.expenseTracker.entity.Expense;
 import com.project.expenseTracker.entity.Month;
 import com.project.expenseTracker.entity.User;
+import com.project.expenseTracker.exception.DuplicateResourceException;
 import com.project.expenseTracker.exception.ResourceNotFoundException;
 import com.project.expenseTracker.repository.CategoryRepository;
 import com.project.expenseTracker.repository.ExpenseRepository;
 import com.project.expenseTracker.repository.SavingRepository;
 import com.project.expenseTracker.repository.UserRepository;
+import com.project.expenseTracker.security.SecurityUtils;
+import jakarta.transaction.Transactional;
 import lombok.AllArgsConstructor;
 import org.springframework.stereotype.Service;
 
@@ -19,6 +22,7 @@ import java.time.YearMonth;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.stream.Collectors;
 
 @Service
@@ -30,13 +34,20 @@ public class CategoryService {
     private MonthService monthService;
     private ExpenseRepository expenseRepository;
     private SavingRepository savingRepository;
+    private SecurityUtils securityUtils;
 
     public Long createCategory(CategoryDto categoryDto){
+        securityUtils.verifyUserAccess(categoryDto.getUserId());
         User user = userRepository.findById(categoryDto.getUserId()).orElseThrow(
                 () -> new ResourceNotFoundException("User not found"));
         Month month = monthService.getMonthByUserIdAndYearMonth(categoryDto.getUserId(), categoryDto.getYearMonth())
                 .orElseThrow(() -> new ResourceNotFoundException("Month not found"));
+        String cleanName = categoryDto.getName().trim();
+        if (categoryRepository.findByNameIgnoreCaseAndMonthIdAndUserId(cleanName, month.getId(), user.getId()).isPresent()) {
+            throw new DuplicateResourceException("Category already exists for this month");
+        }
         Category category = mapDtoToEntity(null, categoryDto, user, month);
+        category.setName(cleanName);
         return categoryRepository.save(category).getId();
     }
 
@@ -44,17 +55,29 @@ public class CategoryService {
         Category existingCategory = categoryRepository.findById(id).orElseThrow(
                 () -> new ResourceNotFoundException("Category not found")
         );
-        Category category = categoryRepository.save(mapDtoToEntity(existingCategory, categoryDto, null, null));
+        securityUtils.verifyUserAccess(existingCategory.getUser().getId());
+        if (categoryDto.getName() != null && !categoryDto.getName().isBlank()) {
+            String cleanName = categoryDto.getName().trim();
+            if (!existingCategory.getName().equalsIgnoreCase(cleanName)
+                    && categoryRepository.findByNameIgnoreCaseAndMonthIdAndUserId(
+                            cleanName, existingCategory.getMonth().getId(), existingCategory.getUser().getId()).isPresent()) {
+                throw new DuplicateResourceException("Category already exists for this month");
+            }
+            existingCategory.setName(cleanName);
+        }
+        Category category = categoryRepository.save(existingCategory);
         return mapEntityToDto(category);
     }
 
     public CategoryDto getCategoryById(Long id) {
         Category category = categoryRepository.findById(id).orElseThrow(
                 () -> new ResourceNotFoundException("Category not found"));
+        securityUtils.verifyUserAccess(category.getUser().getId());
         return mapEntityToDto(category);
     }
 
     public List<CategoryDto> getCategoryByMonthId(Long userId, YearMonth yearMonth){
+        securityUtils.verifyUserAccess(userId);
         if (yearMonth == null) {
             return Collections.emptyList();
         }
@@ -83,7 +106,7 @@ public class CategoryService {
             return CategoryDto.builder()
                     .id(category.getId())
                     .name(category.getName())
-                    .monthName(category.getMonth().getName() + "," + category.getMonth().getYear())
+                    .monthName(MonthService.formatMonthDisplayName(category.getMonth()))
                     .yearMonth(category.getMonth().getYearNum() != null && category.getMonth().getMonthNum() != null
                             ? YearMonth.of(category.getMonth().getYearNum(), category.getMonth().getMonthNum())
                             : null)
@@ -95,16 +118,20 @@ public class CategoryService {
     }
 
     public int getAmountById(Long id) {
+        Category category = categoryRepository.findById(id).orElseThrow(
+                () -> new ResourceNotFoundException("Category not found"));
+        securityUtils.verifyUserAccess(category.getUser().getId());
         List<Expense> expenses = expenseRepository.findByCategoryId(id);
-        return  expenses.stream().mapToInt(Expense::getAmount).sum();
+        return expenses.stream().mapToInt(e -> e.getAmount() != null ? e.getAmount() : 0).sum();
     }
 
+    @Transactional
     public Long deleteCategoryById(Long id){
-        List<Expense> expenses = expenseRepository.findByCategoryId(id);
-        expenses.forEach(expense -> {
-            expense.setCategory(null);
-            expenseRepository.save(expense);
-        });
+        Category category = categoryRepository.findById(id).orElseThrow(
+                () -> new ResourceNotFoundException("Category not found"));
+        securityUtils.verifyUserAccess(category.getUser().getId());
+        expenseRepository.clearCategoryFromExpenses(id);
+        savingRepository.clearCategoryFromSavings(id);
         categoryRepository.deleteById(id);
         return id;
     }
@@ -122,22 +149,23 @@ public class CategoryService {
     }
 
     public static CategoryDto mapEntityToDto(Category category){
+        Long monthId = category.getMonth() != null ? category.getMonth().getId() : null;
         return CategoryDto.builder()
                 .id(category.getId())
                 .name(category.getName())
-                .monthName(category.getMonth().getName() + "," + category.getMonth().getYear())
+                .monthName(MonthService.formatMonthDisplayName(category.getMonth()))
                 .yearMonth(category.getMonth().getYearNum() != null && category.getMonth().getMonthNum() != null
                         ? YearMonth.of(category.getMonth().getYearNum(), category.getMonth().getMonthNum())
                         : null)
                 .userId(category.getUser().getId())
                 .expenses(category.getExpenses() != null
                         ? category.getExpenses().stream()
-                                .filter(expense -> expense.getMonth() == category.getMonth())
+                                .filter(expense -> expense.getMonth() != null && Objects.equals(expense.getMonth().getId(), monthId))
                                 .map(ExpenseService::mapEntityToDTo).toList()
                         : Collections.emptyList())
                 .savings(category.getSavings() != null
                         ? category.getSavings().stream()
-                                .filter(saving -> saving.getMonth() == category.getMonth())
+                                .filter(saving -> saving.getMonth() != null && Objects.equals(saving.getMonth().getId(), monthId))
                                 .map(SavingService::mapEntityToDTo).toList()
                         : Collections.emptyList())
                 .build();

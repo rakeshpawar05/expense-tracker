@@ -26,10 +26,8 @@ public class SavingDto {
     @NotNull(message = "Date is required")
     private String date;
 
-    @NotNull(message = "Month Name is required")
     private String monthName;
 
-    @NotNull(message = "YearMonth is required")
     private YearMonth yearMonth;
 
 //    @NotNull(message = "Category Name is required")

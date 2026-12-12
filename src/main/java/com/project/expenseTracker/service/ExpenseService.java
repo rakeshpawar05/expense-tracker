@@ -10,6 +10,7 @@ import com.project.expenseTracker.entity.*;
 import com.project.expenseTracker.exception.InvalidRequestException;
 import com.project.expenseTracker.exception.ResourceNotFoundException;
 import com.project.expenseTracker.repository.*;
+import com.project.expenseTracker.security.SecurityUtils;
 import lombok.AllArgsConstructor;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
@@ -32,9 +33,10 @@ public class ExpenseService {
     private final MonthService monthService;
     private final CategoryService categoryService;
     private final EventRepository eventRepository;
+    private final SecurityUtils securityUtils;
 
     public long createExpense(ExpenseDto expenseDto) {
-
+        securityUtils.verifyUserAccess(expenseDto.getUserId());
         User user = userRepository.findById(expenseDto.getUserId()).orElseThrow(
                 () -> new ResourceNotFoundException("User not found")
         );
@@ -84,13 +86,14 @@ public class ExpenseService {
             }
         }
 
-        // Use case-insensitive lookup for events as well
+        // Use case-insensitive lookup for events scoped by user
         Optional<Event> event = Optional.empty();
-        if (expenseDto.getEventName() != null && !expenseDto.getEventName().isEmpty()) {
-            event = eventRepository.findByNameIgnoreCase(expenseDto.getEventName());
+        if (expenseDto.getEventName() != null && !expenseDto.getEventName().isBlank()) {
+            String cleanEvent = expenseDto.getEventName().trim();
+            event = eventRepository.findByNameIgnoreCaseAndUserId(cleanEvent, user.getId());
             if (event.isEmpty()) {
                 Event newEvent = eventRepository.save(Event.builder()
-                        .name(expenseDto.getEventName())
+                        .name(cleanEvent)
                         .user(user)
                         .build());
                 event = Optional.of(newEvent);
@@ -104,6 +107,7 @@ public class ExpenseService {
     public ExpenseDto updateExpense(ExpenseDto expenseDto, Long expenseId){
         Expense existingExpense = expenseRepository.findById(expenseId).orElseThrow(
                 () -> new ResourceNotFoundException("Expense not found"));
+        securityUtils.verifyUserAccess(existingExpense.getUser().getId());
 
         if (expenseDto.getDescription() != null) {
             existingExpense.setDescription(expenseDto.getDescription());
@@ -157,12 +161,14 @@ public class ExpenseService {
             existingExpense.setCategory(category.orElse(null));
         }
 
-        // Update event
+        // Update event (scoped by user)
         if (expenseDto.getEventName() != null && !expenseDto.getEventName().isBlank()) {
-            Optional<Event> event = eventRepository.findByNameIgnoreCase(expenseDto.getEventName());
+            String cleanEvent = expenseDto.getEventName().trim();
+            Optional<Event> event = eventRepository.findByNameIgnoreCaseAndUserId(
+                    cleanEvent, existingExpense.getUser().getId());
             if (event.isEmpty()) {
                 Event newEvent = eventRepository.save(Event.builder()
-                        .name(expenseDto.getEventName())
+                        .name(cleanEvent)
                         .user(existingExpense.getUser())
                         .build());
                 event = Optional.of(newEvent);
@@ -179,10 +185,12 @@ public class ExpenseService {
     public ExpenseDto getExpenseById(Long id){
         Expense expense = expenseRepository.findById(id).orElseThrow(
                 () -> new ResourceNotFoundException("Expense not found"));
+        securityUtils.verifyUserAccess(expense.getUser().getId());
         return mapEntityToDTo(expense);
     }
 
     public List<ExpenseDto> getExpenses(Long userId, YearMonth yearMonth, String categoryName, String expenseName, String eventName){
+        securityUtils.verifyUserAccess(userId);
         List<Expense> expenses = expenseRepository.findByFilters(userId, yearMonth == null ? null : yearMonth.getMonthValue(),
                 yearMonth == null ? null : yearMonth.getYear(), categoryName, expenseName, eventName);
         return expenses.stream().map(ExpenseService::mapEntityToDTo).sorted(Comparator.comparing(ExpenseDto::getDate)).toList();
@@ -205,6 +213,7 @@ public class ExpenseService {
     public ExpenseSearchResponseDto searchExpenses(Long userId, YearMonth yearMonth, String categoryName,
                                                    String expenseName, String fromDate, String toDate,
                                                    Integer limit, String cursor, String sortOrder) {
+        securityUtils.verifyUserAccess(userId);
         // Validate user exists
         userRepository.findById(userId).orElseThrow(
                 () -> new ResourceNotFoundException("User not found")
@@ -216,7 +225,7 @@ public class ExpenseService {
         }
 
         // Validate sort order
-        if (!sortOrder.equalsIgnoreCase("asc") && !sortOrder.equalsIgnoreCase("desc")) {
+        if (sortOrder == null || (!sortOrder.equalsIgnoreCase("asc") && !sortOrder.equalsIgnoreCase("desc"))) {
             sortOrder = "desc";
         }
 
@@ -241,40 +250,49 @@ public class ExpenseService {
                 userId, monthId, categoryName, expenseName, fromDate, toDate
         );
 
-        // Apply cursor-based pagination and sorting
         boolean isDescending = sortOrder.equalsIgnoreCase("desc");
-        
-        // Filter by cursor if provided
+        Comparator<Expense> comparator = Comparator.comparing(Expense::getDate, Comparator.nullsLast(String::compareTo))
+                .thenComparing(Expense::getId, Comparator.nullsLast(Long::compareTo));
+        if (isDescending) {
+            comparator = comparator.reversed();
+        }
+        List<Expense> sortedExpenses = allExpenses.stream().sorted(comparator).toList();
+
+        // Filter by composite (date|id) or plain date cursor if provided
+        String[] parsedCursor = parseCursor(cursor);
+        String cursorDate = parsedCursor[0];
+        Long cursorId = parsedCursor[1] != null ? Long.parseLong(parsedCursor[1]) : null;
+
         List<Expense> filteredExpenses;
-        if (cursor != null && !cursor.isEmpty()) {
-            if (isDescending) {
-                // For descending order, get expenses before the cursor date
-                filteredExpenses = allExpenses.stream()
-                        .filter(e -> e.getDate().compareTo(cursor) < 0)
-                        .toList();
-            } else {
-                // For ascending order, get expenses after the cursor date
-                filteredExpenses = allExpenses.stream()
-                        .filter(e -> e.getDate().compareTo(cursor) > 0)
-                        .toList();
-            }
+        if (cursorDate != null && !cursorDate.isEmpty()) {
+            filteredExpenses = sortedExpenses.stream()
+                    .filter(e -> {
+                        int dateCmp = e.getDate().compareTo(cursorDate);
+                        if (isDescending) {
+                            return dateCmp < 0 || (cursorId != null && dateCmp == 0 && e.getId() < cursorId);
+                        } else {
+                            return dateCmp > 0 || (cursorId != null && dateCmp == 0 && e.getId() > cursorId);
+                        }
+                    })
+                    .toList();
         } else {
-            filteredExpenses = allExpenses;
+            filteredExpenses = sortedExpenses;
         }
 
         // Check if there are more items
         boolean hasMore = filteredExpenses.size() > limit;
-        
+
         // Convert to DTOs and apply limit
         List<ExpenseDto> items = filteredExpenses.stream()
                 .limit(limit)
                 .map(ExpenseService::mapEntityToDTo)
                 .toList();
 
-        // Calculate next cursor (date of last item if hasMore is true)
+        // Calculate composite next cursor (date|id) so same-date items are never skipped
         String nextCursor = null;
         if (hasMore && !items.isEmpty()) {
-            nextCursor = items.get(items.size() - 1).getDate();
+            ExpenseDto lastItem = items.get(items.size() - 1);
+            nextCursor = lastItem.getDate() + "|" + lastItem.getId();
         }
 
         // Get total count of matching items
@@ -289,6 +307,9 @@ public class ExpenseService {
     }
 
     public long deleteExpenseById(Long id){
+        Expense expense = expenseRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Expense not found"));
+        securityUtils.verifyUserAccess(expense.getUser().getId());
         expenseRepository.deleteById(id);
         return id;
     }
@@ -317,7 +338,7 @@ public class ExpenseService {
                 .amount(expense.getAmount())
                 .description(expense.getDescription())
                 .date(expense.getDate())
-                .monthName(expense.getMonth().getName() +","+ expense.getMonth().getYear())
+                .monthName(MonthService.formatMonthDisplayName(expense.getMonth()))
                 .yearMonth(expense.getMonth().getYearNum() != null && expense.getMonth().getMonthNum() != null
                         ? YearMonth.of(expense.getMonth().getYearNum(), expense.getMonth().getMonthNum())
                         : null)
@@ -328,18 +349,14 @@ public class ExpenseService {
     }
 
     public List<ExpenseDto> getTop5ByMonth(Long userId, YearMonth yearMonth){
+        securityUtils.verifyUserAccess(userId);
         Optional<Month> monthOpt = monthService.getMonthByUserIdAndYearMonth(userId, yearMonth);
         if (monthOpt.isEmpty()) {
             return Collections.emptyList();
         }
 
-        Month month = monthOpt.get();
-        if (month.getExpenses() == null) {
-            return Collections.emptyList();
-        }
-
-        return month.getExpenses().stream()
-                .sorted(Comparator.comparing(Expense::getAmount).reversed())
+        return expenseRepository.findAllByMonthIdInWithDetails(List.of(monthOpt.get().getId())).stream()
+                .sorted(Comparator.comparingInt((Expense e) -> e.getAmount() != null ? e.getAmount() : 0).reversed())
                 .limit(5)
                 .map(ExpenseService::mapEntityToDTo)
                 .toList();
@@ -355,6 +372,7 @@ public class ExpenseService {
      * @return List of expenses sorted by date descending
      */
      public List<ExpenseDto> getExpenseFeed(Long userId, YearMonth yearMonth, Integer limit){
+         securityUtils.verifyUserAccess(userId);
          // Validate user exists
          userRepository.findById(userId).orElseThrow(
                  () -> new ResourceNotFoundException("User not found")
@@ -367,8 +385,7 @@ public class ExpenseService {
              if (monthOpt.isEmpty()) {
                  return Collections.emptyList();
              }
-             Month month = monthOpt.get();
-             expenses = month.getExpenses() != null ? month.getExpenses() : new java.util.ArrayList<>();
+             expenses = expenseRepository.findAllByMonthIdInWithDetails(List.of(monthOpt.get().getId()));
          } else {
              // Get all expenses for user
              expenses = expenseRepository.findByFilters(userId, null, null, null, null, null);
@@ -377,27 +394,15 @@ public class ExpenseService {
         // Sort by date descending (most recent first) and apply limit
         return expenses.stream()
                 .sorted(Comparator.comparing(Expense::getDate).reversed())
-                .limit(limit)
+                .limit(limit != null && limit > 0 ? limit : 20)
                 .map(ExpenseService::mapEntityToDTo)
                 .toList();
     }
 
-    /**
-     * Get expense feed with cursor-based pagination for infinite scrolling
-     * 
-     * @param userId User ID (required)
-     * @param yearMonth Optional yearMonth
-     * @param cursor Optional cursor (date string) for pagination, expenses before this date
-     * @param limit Number of items to return (default 20)
-     * @param fromDate Optional start date filter
-     * @param toDate Optional end date filter
-     * @param categoryId Optional category filter
-     * @param eventId Optional event filter
-     * @return ExpenseFeedResponseDto with items and next cursor
-     */
     public ExpenseFeedResponseDto getExpenseFeedWithCursor(Long userId, YearMonth yearMonth, String cursor,
                                                            Integer limit, String fromDate, String toDate, 
                                                            Long categoryId, Long eventId) {
+        securityUtils.verifyUserAccess(userId);
         // Validate user exists
         userRepository.findById(userId).orElseThrow(
                 () -> new ResourceNotFoundException("User not found")
@@ -422,9 +427,13 @@ public class ExpenseService {
             monthId = monthOpt.get().getId();
         }
 
+        String[] parsedCursor = parseCursor(cursor);
+        String cursorDate = parsedCursor[0];
+        Long cursorId = parsedCursor[1] != null ? Long.parseLong(parsedCursor[1]) : null;
+
         // Fetch expenses with cursor pagination (limit + 1 to detect if there are more items)
         List<Expense> expenses = expenseRepository.findFeedWithCursor(
-                userId, monthId, cursor, fromDate, toDate, categoryId, eventId,
+                userId, monthId, cursorDate, cursorId, fromDate, toDate, categoryId, eventId,
                 PageRequest.of(0, limit + 1)
         );
 
@@ -437,10 +446,11 @@ public class ExpenseService {
                 .map(this::mapEntityToFeedDto)
                 .toList();
 
-        // Calculate next cursor (date of last item if hasMore is true)
+        // Calculate composite next cursor (date|id) so same-date items are never skipped
         String nextCursor = null;
         if (hasMore && !feedItems.isEmpty()) {
-            nextCursor = feedItems.get(feedItems.size() - 1).getDate();
+            ExpenseFeedDto lastItem = feedItems.get(feedItems.size() - 1);
+            nextCursor = lastItem.getDate() + "|" + lastItem.getId();
         }
 
         return ExpenseFeedResponseDto.builder()
@@ -448,6 +458,23 @@ public class ExpenseService {
                 .nextCursor(nextCursor)
                 .hasMore(hasMore)
                 .build();
+    }
+
+    private String[] parseCursor(String cursor) {
+        if (cursor == null || cursor.isBlank()) {
+            return new String[]{null, null};
+        }
+        int sep = cursor.indexOf('|');
+        if (sep > 0) {
+            String datePart = cursor.substring(0, sep);
+            String idPart = cursor.substring(sep + 1);
+            try {
+                Long.parseLong(idPart);
+                return new String[]{datePart, idPart};
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return new String[]{cursor, null};
     }
 
     /**
@@ -459,7 +486,7 @@ public class ExpenseService {
                 .description(expense.getDescription())
                 .amount(expense.getAmount())
                 .date(expense.getDate())
-                .monthName(expense.getMonth().getName() + "," + expense.getMonth().getYear())
+                .monthName(MonthService.formatMonthDisplayName(expense.getMonth()))
                 .categoryName(expense.getCategory() != null ? expense.getCategory().getName() : null)
                 .eventName(expense.getEvent() != null ? expense.getEvent().getName() : null)
                 .build();

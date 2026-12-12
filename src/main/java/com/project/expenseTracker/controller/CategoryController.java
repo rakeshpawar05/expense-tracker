@@ -2,7 +2,7 @@ package com.project.expenseTracker.controller;
 
 import com.project.expenseTracker.dto.CategoryDto;
 import com.project.expenseTracker.service.CategoryService;
-import lombok.AllArgsConstructor;
+import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 
@@ -27,7 +27,7 @@ public class CategoryController {
     }
 
     @PostMapping
-    public long createCategory(@RequestBody CategoryDto categoryDto){
+    public long createCategory(@Valid @RequestBody CategoryDto categoryDto){
         return categoryService.createCategory(categoryDto);
     }
 

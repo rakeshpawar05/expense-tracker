@@ -17,6 +17,9 @@ public interface EventRepository extends JpaRepository<Event, Long> {
     """)
     List<Event> findByUserId(Long userId);
 
+    // Case-insensitive lookup for event names scoped by user
+    Optional<Event> findByNameIgnoreCaseAndUserId(String name, Long userId);
+
     // Case-insensitive lookup for event names
     Optional<Event> findByNameIgnoreCase(String name);
 }

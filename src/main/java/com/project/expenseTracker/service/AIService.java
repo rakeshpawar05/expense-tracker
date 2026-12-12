@@ -17,6 +17,7 @@ import com.project.expenseTracker.entity.Month;
 import com.project.expenseTracker.repository.CategoryRepository;
 import com.project.expenseTracker.repository.EventRepository;
 import com.project.expenseTracker.repository.ExpenseRepository;
+import com.project.expenseTracker.security.SecurityUtils;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 
@@ -42,8 +43,12 @@ public class AIService {
     private final ExpenseRepository expenseRepository;
     private final AIIntentService aiIntentService;
     private final AIResponseService aiResponseService;
+    private final SecurityUtils securityUtils;
 
     public ParsedExpenseDto parseExpense(AIParseExpenseRequest request) {
+        if (request.getUserId() != null) {
+            securityUtils.verifyUserAccess(request.getUserId());
+        }
         String effectiveDate = request.getDefaultDate() != null && !request.getDefaultDate().isBlank()
                 ? request.getDefaultDate()
                 : LocalDate.now().toString();
@@ -81,12 +86,16 @@ public class AIService {
     }
 
     public AICategoryInsightDto getCategoryInsight(Long userId, Long categoryId, String categoryName, YearMonth requestedYm) {
+        securityUtils.verifyUserAccess(userId);
         LocalDate today = LocalDate.now();
         YearMonth targetYm = requestedYm != null ? requestedYm : YearMonth.from(today);
 
         Category targetCat = null;
         if (categoryId != null) {
             targetCat = categoryRepository.findById(categoryId).orElse(null);
+            if (targetCat != null && targetCat.getUser() != null && !userId.equals(targetCat.getUser().getId())) {
+                targetCat = null;
+            }
         }
 
         if (targetCat == null && categoryName != null && !categoryName.isBlank()) {
@@ -172,12 +181,12 @@ public class AIService {
             recommendedCeiling = currentSpent > 0 ? (double) Math.round(currentSpent * 1.1) : 5000.0;
         }
 
-        // Health status default
+        // Health status default (check CRITICAL before ELEVATED so >55% is reachable)
         String defaultHealth;
-        if (percentOfExpenses > 40 || (pctChange != null && pctChange > 50)) {
-            defaultHealth = "ELEVATED";
-        } else if (percentOfExpenses > 55) {
+        if (percentOfExpenses > 55) {
             defaultHealth = "CRITICAL";
+        } else if (percentOfExpenses > 40 || (pctChange != null && pctChange > 50)) {
+            defaultHealth = "ELEVATED";
         } else if (percentOfExpenses < 15) {
             defaultHealth = "HEALTHY";
         } else {
@@ -192,9 +201,13 @@ public class AIService {
     }
 
     public AIEventInsightDto getEventInsight(Long userId, Long eventId, String eventName) {
+        securityUtils.verifyUserAccess(userId);
         Event targetEvent = null;
         if (eventId != null) {
             targetEvent = eventRepository.findById(eventId).orElse(null);
+            if (targetEvent != null && targetEvent.getUser() != null && !userId.equals(targetEvent.getUser().getId())) {
+                targetEvent = null;
+            }
         }
 
         if (targetEvent == null && eventName != null && !eventName.isBlank()) {
@@ -292,6 +305,7 @@ public class AIService {
     }
 
     public AIMonthDeltaInsightDto getMonthDeltaInsight(Long userId, YearMonth requestedCurrentYm, YearMonth requestedCompareYm) {
+        securityUtils.verifyUserAccess(userId);
         YearMonth currentYm = requestedCurrentYm != null ? requestedCurrentYm : YearMonth.now();
         YearMonth previousYm = requestedCompareYm != null ? requestedCompareYm : currentYm.minusMonths(1);
 
@@ -441,6 +455,9 @@ public class AIService {
     }
 
     public String processQuery(AIRequest request) {
+        if (request.getUserId() != null) {
+            securityUtils.verifyUserAccess(request.getUserId());
+        }
 
         IntentResult intent = aiIntentService.detect(request.getMessage());
 
@@ -455,6 +472,7 @@ public class AIService {
     }
 
     public AIInsightDto getMonthlyInsight(Long userId, YearMonth requestedYm) {
+        securityUtils.verifyUserAccess(userId);
         LocalDate today = LocalDate.now();
         YearMonth currentSystemYm = YearMonth.from(today);
         int dayOfMonth = today.getDayOfMonth();

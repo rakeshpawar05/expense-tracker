@@ -3,6 +3,7 @@ package com.project.expenseTracker.repository;
 import com.project.expenseTracker.entity.Expense;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.stereotype.Repository;
 
@@ -17,6 +18,14 @@ public interface ExpenseRepository extends JpaRepository<Expense, Long> {
     List<Expense> findByCategoryId(Long categoryId);
 
     void deleteByMonthId(Long monthId);
+
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("update Expense e set e.category = null where e.category.id = :categoryId")
+    int clearCategoryFromExpenses(Long categoryId);
+
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("update Expense e set e.event = null where e.event.id = :eventId")
+    int clearEventFromExpenses(Long eventId);
 
     @Query("""
     select e from Expense e
@@ -45,14 +54,14 @@ public interface ExpenseRepository extends JpaRepository<Expense, Long> {
     join fetch e.user u
     where e.user.id=:userId
     and (:monthId is null or e.month.id=:monthId)
-    and (:cursor is null or e.date < :cursor)
+    and (:cursorDate is null or e.date < :cursorDate or (:cursorId is not null and e.date = :cursorDate and e.id < :cursorId))
     and (:fromDate is null or e.date >= :fromDate)
     and (:toDate is null or e.date <= :toDate)
     and (:categoryId is null or e.category.id=:categoryId)
     and (:eventId is null or e.event.id=:eventId)
-    order by e.date desc
+    order by e.date desc, e.id desc
     """)
-    List<Expense> findFeedWithCursor(Long userId, Long monthId, String cursor, String fromDate, 
+    List<Expense> findFeedWithCursor(Long userId, Long monthId, String cursorDate, Long cursorId, String fromDate,
                                      String toDate, Long categoryId, Long eventId, Pageable pageable);
 
     @Query("""

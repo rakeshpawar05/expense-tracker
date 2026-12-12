@@ -2,6 +2,7 @@ package com.project.expenseTracker.repository;
 
 import com.project.expenseTracker.entity.Saving;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.stereotype.Repository;
 
@@ -16,6 +17,14 @@ public interface SavingRepository extends JpaRepository<Saving, Long> {
     List<Saving> findByCategoryId(Long categoryId);
 
     void deleteByMonthId(Long monthId);
+
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("update Saving s set s.category = null where s.category.id = :categoryId")
+    int clearCategoryFromSavings(Long categoryId);
+
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("update Saving s set s.event = null where s.event.id = :eventId")
+    int clearEventFromSavings(Long eventId);
 
     @Query("""
     select e from Saving e

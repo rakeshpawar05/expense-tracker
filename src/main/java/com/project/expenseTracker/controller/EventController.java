@@ -2,6 +2,7 @@ package com.project.expenseTracker.controller;
 
 import com.project.expenseTracker.dto.EventDto;
 import com.project.expenseTracker.service.EventService;
+import jakarta.validation.Valid;
 import lombok.AllArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 
@@ -26,7 +27,7 @@ public class EventController {
     }
 
     @PostMapping
-    public long createEvent(@RequestBody EventDto EventDto){
+    public long createEvent(@Valid @RequestBody EventDto EventDto){
         return EventService.createEvent(EventDto);
     }
 

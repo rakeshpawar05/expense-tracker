@@ -9,6 +9,7 @@ import com.project.expenseTracker.entity.User;
 import com.project.expenseTracker.exception.ResourceNotFoundException;
 import com.project.expenseTracker.repository.ExpenseRepository;
 import com.project.expenseTracker.repository.UserRepository;
+import com.project.expenseTracker.security.SecurityUtils;
 import lombok.AllArgsConstructor;
 import org.springframework.stereotype.Service;
 
@@ -24,12 +25,14 @@ public class DashboardService {
     private final MonthService monthService;
     private final ExpenseService expenseService;
     private final ExpenseRepository expenseRepository;
+    private final SecurityUtils securityUtils;
 
     /**
      * Get complete dashboard data for a user in a specific month
      * Returns: month summary, total earnings, total expenses, balance, top 5 expenses, and category breakdown
      */
     public DashboardDto getDashboardData(Long userId, YearMonth yearMonth) {
+        securityUtils.verifyUserAccess(userId);
         User user = userRepository.findById(userId).orElseThrow(
                 () -> new ResourceNotFoundException("User not found")
         );

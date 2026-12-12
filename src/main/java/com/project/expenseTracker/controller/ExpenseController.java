@@ -4,6 +4,7 @@ import com.project.expenseTracker.dto.ExpenseDto;
 import com.project.expenseTracker.dto.ExpenseFeedResponseDto;
 import com.project.expenseTracker.dto.ExpenseSearchResponseDto;
 import com.project.expenseTracker.service.ExpenseService;
+import jakarta.validation.Valid;
 import lombok.AllArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 
@@ -37,12 +38,12 @@ public class ExpenseController {
     }
 
     @PostMapping
-    public long createExpense(@RequestBody ExpenseDto expenseDto){
+    public long createExpense(@Valid @RequestBody ExpenseDto expenseDto){
         return expenseService.createExpense(expenseDto);
     }
 
     @PutMapping("/{id}")
-    public ExpenseDto updateExpense(@RequestBody ExpenseDto expenseDto, @PathVariable("id") Long id){
+    public ExpenseDto updateExpense(@Valid @RequestBody ExpenseDto expenseDto, @PathVariable("id") Long id){
         return expenseService.updateExpense(expenseDto, id);
     }
 

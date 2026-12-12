@@ -10,14 +10,27 @@ import java.util.List;
 
 public class UserInfoDetails implements UserDetails {
 
+    private final Long userId;
     private String username; // Changed from 'name' to 'username' for clarity
     private String password;
     private List<GrantedAuthority> authorities;
 
+    public UserInfoDetails(Long userId, String email, String password) {
+        this.userId = userId;
+        this.username = email;
+        this.password = password;
+        this.authorities = List.of(new SimpleGrantedAuthority("USER"));
+    }
+
     public UserInfoDetails(UserDto userInfo) {
+        this.userId = null;
         this.username = userInfo.getEmail(); // Assuming 'name' is used as 'username'
         this.password = userInfo.getPassword();
         this.authorities = List.of(new SimpleGrantedAuthority("USER"));
+    }
+
+    public Long getUserId() {
+        return userId;
     }
 
     @Override

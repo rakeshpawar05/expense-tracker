@@ -3,6 +3,7 @@ package com.project.expenseTracker.controller;
 import com.project.expenseTracker.dto.MonthDto;
 
 import com.project.expenseTracker.service.MonthService;
+import jakarta.validation.Valid;
 import lombok.AllArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 
@@ -28,12 +29,12 @@ public class MonthController {
     }
 
     @PostMapping
-    public long createMonth(@RequestBody MonthDto monthDto){
+    public long createMonth(@Valid @RequestBody MonthDto monthDto){
         return monthService.createMonth(monthDto);
     }
 
     @PutMapping("/{id}")
-    public MonthDto updateMonth(@RequestBody MonthDto monthDto, @PathVariable("id") Long id){
+    public MonthDto updateMonth(@Valid @RequestBody MonthDto monthDto, @PathVariable("id") Long id){
         return monthService.updateMonth(id, monthDto);
     }
 

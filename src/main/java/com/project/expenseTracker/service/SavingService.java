@@ -7,9 +7,11 @@ import com.project.expenseTracker.entity.*;
 import com.project.expenseTracker.exception.InvalidRequestException;
 import com.project.expenseTracker.exception.ResourceNotFoundException;
 import com.project.expenseTracker.repository.*;
+import com.project.expenseTracker.security.SecurityUtils;
 import lombok.AllArgsConstructor;
 import org.springframework.stereotype.Service;
 
+import java.time.LocalDate;
 import java.time.YearMonth;
 import java.util.Collections;
 import java.util.Comparator;
@@ -27,20 +29,33 @@ public class SavingService {
     private final MonthService monthService;
     private final CategoryService categoryService;
     private final EventRepository eventRepository;
+    private final SecurityUtils securityUtils;
 
     public long createSaving(SavingDto savingDto) {
-
+        securityUtils.verifyUserAccess(savingDto.getUserId());
         User user = userRepository.findById(savingDto.getUserId()).orElseThrow(
                 () -> new ResourceNotFoundException("User not found")
         );
 
-        Optional<Month> monthOptional = monthService.getMonthByUserIdAndYearMonth(user.getId(), savingDto.getYearMonth());
+        YearMonth targetYearMonth = savingDto.getYearMonth();
+        if (savingDto.getDate() != null && !savingDto.getDate().isBlank()) {
+            try {
+                targetYearMonth = YearMonth.from(LocalDate.parse(savingDto.getDate()));
+            } catch (Exception ignored) {
+            }
+        }
+
+        Optional<Month> monthOptional = monthService.getMonthByUserIdAndYearMonth(user.getId(), targetYearMonth);
         Month month;
         if (monthOptional.isEmpty()) {
+            String autoMonthName = savingDto.getMonthName();
+            if ((autoMonthName == null || autoMonthName.isBlank()) && targetYearMonth != null) {
+                autoMonthName = MonthService.formatMonthTitleCase(targetYearMonth.getMonth()) + "," + targetYearMonth.getYear();
+            }
             Long monthId = monthService.createMonth(MonthDto.builder()
-                    .name(savingDto.getMonthName())
+                    .name(autoMonthName)
                     .userId(user.getId())
-                    .yearMonth(savingDto.getYearMonth())
+                    .yearMonth(targetYearMonth)
                     .earning(0.0) // Default earning
                     .build());
             month = monthRepository.findById(monthId).orElseThrow(
@@ -58,17 +73,24 @@ public class SavingService {
                 Long categoryId = categoryService.createCategory(CategoryDto.builder()
                         .name(savingDto.getCategoryName())
                         .userId(user.getId())
-                        .monthName(savingDto.getMonthName())
-                        .yearMonth(savingDto.getYearMonth())
+                        .monthName(MonthService.formatMonthDisplayName(month))
+                        .yearMonth(targetYearMonth)
                         .build());
                 category = categoryRepository.findById(categoryId);
             }
         }
 
-        // Use case-insensitive lookup for events as well
+        // Use case-insensitive lookup for events scoped by user
         Optional<Event> event = Optional.empty();
-        if (savingDto.getEventName() != null && !savingDto.getEventName().isEmpty()) {
-            event = eventRepository.findByNameIgnoreCase(savingDto.getEventName());
+        if (savingDto.getEventName() != null && !savingDto.getEventName().isBlank()) {
+            String cleanEvent = savingDto.getEventName().trim();
+            event = eventRepository.findByNameIgnoreCaseAndUserId(cleanEvent, user.getId());
+            if (event.isEmpty()) {
+                event = Optional.of(eventRepository.save(Event.builder()
+                        .name(cleanEvent)
+                        .user(user)
+                        .build()));
+            }
         }
 
         Saving saving = mapDtoToEntity(null, savingDto, month, category.orElse(null), user, event.orElse(null));
@@ -78,23 +100,91 @@ public class SavingService {
     public SavingDto updateSaving(SavingDto savingDto, Long savingId){
         Saving existingSaving = savingRepository.findById(savingId).orElseThrow(
                 () -> new ResourceNotFoundException("Saving not found"));
-        Saving saving = savingRepository.save(mapDtoToEntity(existingSaving, savingDto, null, null, null, null));
+        securityUtils.verifyUserAccess(existingSaving.getUser().getId());
+
+        if (savingDto.getDescription() != null) {
+            existingSaving.setDescription(savingDto.getDescription());
+        }
+        if (savingDto.getAmount() != null) {
+            existingSaving.setAmount(savingDto.getAmount());
+        }
+        if (savingDto.getDate() != null && !savingDto.getDate().isBlank()) {
+            existingSaving.setDate(savingDto.getDate());
+            try {
+                YearMonth newYm = YearMonth.from(LocalDate.parse(savingDto.getDate()));
+                Month currentMonth = existingSaving.getMonth();
+                if (currentMonth == null || currentMonth.getYearNum() == null || currentMonth.getMonthNum() == null
+                        || currentMonth.getYearNum() != newYm.getYear() || currentMonth.getMonthNum() != newYm.getMonthValue()) {
+                    Month targetMonth = monthService.getMonthByUserIdAndYearMonth(existingSaving.getUser().getId(), newYm)
+                            .orElseGet(() -> {
+                                String mName = MonthService.formatMonthTitleCase(newYm.getMonth()) + "," + newYm.getYear();
+                                Long mId = monthService.createMonth(MonthDto.builder()
+                                        .name(mName)
+                                        .userId(existingSaving.getUser().getId())
+                                        .yearMonth(newYm)
+                                        .earning(0.0)
+                                        .build());
+                                return monthRepository.findById(mId).orElse(currentMonth);
+                            });
+                    existingSaving.setMonth(targetMonth);
+                }
+            } catch (Exception ignored) {
+            }
+        }
+        if (savingDto.getCategoryName() != null && !savingDto.getCategoryName().isBlank()) {
+            Month month = existingSaving.getMonth();
+            Long userId = existingSaving.getUser().getId();
+            Optional<Category> category = categoryRepository.findByNameIgnoreCaseAndMonthIdAndUserId(
+                    savingDto.getCategoryName(), month.getId(), userId);
+            if (category.isEmpty()) {
+                Long categoryId = categoryService.createCategory(CategoryDto.builder()
+                        .name(savingDto.getCategoryName())
+                        .userId(userId)
+                        .monthName(MonthService.formatMonthDisplayName(month))
+                        .yearMonth(month.getYearNum() != null && month.getMonthNum() != null
+                                ? YearMonth.of(month.getYearNum(), month.getMonthNum())
+                                : null)
+                        .build());
+                category = categoryRepository.findById(categoryId);
+            }
+            existingSaving.setCategory(category.orElse(null));
+        }
+        if (savingDto.getEventName() != null && !savingDto.getEventName().isBlank()) {
+            String cleanEvent = savingDto.getEventName().trim();
+            Optional<Event> event = eventRepository.findByNameIgnoreCaseAndUserId(cleanEvent, existingSaving.getUser().getId());
+            if (event.isEmpty()) {
+                event = Optional.of(eventRepository.save(Event.builder()
+                        .name(cleanEvent)
+                        .user(existingSaving.getUser())
+                        .build()));
+            }
+            existingSaving.setEvent(event.orElse(null));
+        } else if (savingDto.getEventName() != null && savingDto.getEventName().isBlank()) {
+            existingSaving.setEvent(null);
+        }
+
+        Saving saving = savingRepository.save(existingSaving);
         return mapEntityToDTo(saving);
     }
 
     public SavingDto getSavingById(Long id){
         Saving saving = savingRepository.findById(id).orElseThrow(
                 () -> new ResourceNotFoundException("Saving not found"));
+        securityUtils.verifyUserAccess(saving.getUser().getId());
         return mapEntityToDTo(saving);
     }
 
     public List<SavingDto> getSavings(Long userId, YearMonth yearMonth, String categoryName, String savingName){
+        securityUtils.verifyUserAccess(userId);
         List<Saving> savings = savingRepository.findByFilters(userId, yearMonth == null ? null : yearMonth.getMonthValue(),
                 yearMonth == null ? null : yearMonth.getYear(), categoryName, savingName);
         return savings.stream().map(SavingService::mapEntityToDTo).sorted(Comparator.comparing(SavingDto::getDate)).toList();
     }
 
     public long deleteSavingById(Long id){
+        Saving saving = savingRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Saving not found"));
+        securityUtils.verifyUserAccess(saving.getUser().getId());
         savingRepository.deleteById(id);
         return id;
     }
@@ -123,7 +213,7 @@ public class SavingService {
                 .amount(saving.getAmount())
                 .description(saving.getDescription())
                 .date(saving.getDate())
-                .monthName(saving.getMonth().getName() +","+ saving.getMonth().getYear())
+                .monthName(MonthService.formatMonthDisplayName(saving.getMonth()))
                 .yearMonth(saving.getMonth().getYearNum() != null && saving.getMonth().getMonthNum() != null
                         ? YearMonth.of(saving.getMonth().getYearNum(), saving.getMonth().getMonthNum())
                         : null)
@@ -134,18 +224,12 @@ public class SavingService {
     }
 
     public List<SavingDto> getTop5ByMonth(Long userId, YearMonth yearMonth){
-        Optional<Month> monthOpt = monthService.getMonthByUserIdAndYearMonth(userId, yearMonth);
-        if (monthOpt.isEmpty()) {
+        securityUtils.verifyUserAccess(userId);
+        if (yearMonth == null) {
             return Collections.emptyList();
         }
-
-        Month month = monthOpt.get();
-        if (month.getSavings() == null) {
-            return Collections.emptyList();
-        }
-
-        return month.getSavings().stream()
-                .sorted(Comparator.comparing(Saving::getAmount).reversed())
+        return savingRepository.findByFilters(userId, yearMonth.getMonthValue(), yearMonth.getYear(), null, null).stream()
+                .sorted(Comparator.comparingInt((Saving s) -> s.getAmount() != null ? s.getAmount() : 0).reversed())
                 .limit(5)
                 .map(SavingService::mapEntityToDTo)
                 .toList();

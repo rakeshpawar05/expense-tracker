@@ -10,7 +10,9 @@ import com.project.expenseTracker.exception.ResourceNotFoundException;
 import com.project.expenseTracker.repository.CategoryRepository;
 import com.project.expenseTracker.repository.ExpenseRepository;
 import com.project.expenseTracker.repository.MonthRepository;
+import com.project.expenseTracker.repository.SavingRepository;
 import com.project.expenseTracker.repository.UserRepository;
+import com.project.expenseTracker.security.SecurityUtils;
 import jakarta.transaction.Transactional;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -36,8 +38,11 @@ public class MonthService {
     private final UserRepository userRepository;
     private final CategoryRepository categoryRepository;
     private final ExpenseRepository expenseRepository;
+    private final SavingRepository savingRepository;
+    private final SecurityUtils securityUtils;
 
     public Long createMonth(MonthDto monthDto){
+        securityUtils.verifyUserAccess(monthDto.getUserId());
         User user = userRepository.findById(monthDto.getUserId()).orElseThrow(() -> new ResourceNotFoundException("User not found"));
         
         int monthNum = monthDto.getYearMonth() != null ? monthDto.getYearMonth().getMonthValue()
@@ -58,22 +63,24 @@ public class MonthService {
     }
 
     public MonthDto updateMonth(long monthId, MonthDto monthDto){
-        Optional<Month> existingMonth = monthRepository.findById(monthId);
-        if(existingMonth.isEmpty()){
-            throw new ResourceNotFoundException("Month not found");
-        } else if(!existingMonth.get().getUser().getId().equals(monthDto.getUserId())){
-            throw  new InvalidRequestException("Month doesn't belong to user");
+        Month existingMonth = monthRepository.findById(monthId)
+                .orElseThrow(() -> new ResourceNotFoundException("Month not found"));
+        securityUtils.verifyUserAccess(existingMonth.getUser().getId());
+        if (monthDto.getUserId() != null && !existingMonth.getUser().getId().equals(monthDto.getUserId())) {
+            throw new InvalidRequestException("Month doesn't belong to user");
         }
-        Month month = monthRepository.save(mapDtoToEntity(existingMonth.get(), monthDto, null));
+        Month month = monthRepository.save(mapDtoToEntity(existingMonth, monthDto, null));
         return mapEntityToDto(month);
     }
 
     public MonthDto getMonthById(Long id){
         Month month = monthRepository.findById(id).orElseThrow(() -> new ResourceNotFoundException("Month not found"));
+        securityUtils.verifyUserAccess(month.getUser().getId());
         return mapEntityToDto(month);
     }
 
     public List<MonthDto> getMonths(Long userId, YearMonth yearMonth){
+        securityUtils.verifyUserAccess(userId);
         List<Month> months = monthRepository.findByFilters(userId, yearMonth != null ? yearMonth.getMonthValue() : null,
                 yearMonth != null ? yearMonth.getYear() : null);
         if (months.isEmpty()) {
@@ -95,15 +102,30 @@ public class MonthService {
 
     @Transactional
     public Long deleteMonthById(Long id){
+        Month month = monthRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Month not found"));
+        securityUtils.verifyUserAccess(month.getUser().getId());
+        expenseRepository.deleteByMonthId(id);
+        savingRepository.deleteByMonthId(id);
         categoryRepository.deleteByMonthId(id);
         monthRepository.deleteById(id);
         return id;
     }
 
-    private static String formatMonthTitleCase(java.time.Month month) {
+    public static String formatMonthTitleCase(java.time.Month month) {
         if (month == null) return null;
         String raw = month.name();
         return raw.substring(0, 1).toUpperCase() + raw.substring(1).toLowerCase();
+    }
+
+    public static String formatMonthDisplayName(Month month) {
+        if (month == null) return null;
+        String displayName = month.getName();
+        if ((displayName == null || displayName.isBlank() || displayName.matches("\\d{4}-\\d{2}"))
+                && month.getMonthNum() != null) {
+            displayName = formatMonthTitleCase(java.time.Month.of(month.getMonthNum()));
+        }
+        return displayName + (month.getYear() != null ? "," + month.getYear() : "");
     }
 
     private Month mapDtoToEntity(Month existingMonth, MonthDto monthDto, User user){
@@ -140,14 +162,9 @@ public class MonthService {
     }
 
     private static MonthDto mapEntityToSummaryDto(Month month, List<com.project.expenseTracker.dto.ExpenseDto> expenses) {
-        String displayName = month.getName();
-        if ((displayName == null || displayName.isBlank() || displayName.matches("\\d{4}-\\d{2}"))
-                && month.getMonthNum() != null) {
-            displayName = formatMonthTitleCase(java.time.Month.of(month.getMonthNum()));
-        }
         return MonthDto.builder()
                 .id(month.getId())
-                .name(displayName + (month.getYear() != null ? "," + month.getYear() : ""))
+                .name(formatMonthDisplayName(month))
                 .yearMonth(month.getYearNum() != null && month.getMonthNum() != null
                         ? YearMonth.of(month.getYearNum(), month.getMonthNum())
                         : null)
@@ -160,14 +177,9 @@ public class MonthService {
     }
 
     public static MonthDto mapEntityToDto(Month month){
-        String displayName = month.getName();
-        if ((displayName == null || displayName.isBlank() || displayName.matches("\\d{4}-\\d{2}"))
-                && month.getMonthNum() != null) {
-            displayName = formatMonthTitleCase(java.time.Month.of(month.getMonthNum()));
-        }
         return MonthDto.builder()
                 .id(month.getId())
-                .name(displayName + (month.getYear() != null ? "," + month.getYear() : ""))
+                .name(formatMonthDisplayName(month))
                 .yearMonth(month.getYearNum() != null && month.getMonthNum() != null
                         ? YearMonth.of(month.getYearNum(), month.getMonthNum())
                         : null)
@@ -186,6 +198,7 @@ public class MonthService {
     }
 
     public List<String> getMonthNamesByUserId(Long userId) {
+        securityUtils.verifyUserAccess(userId);
         List<Month> months = monthRepository.findByUserId(userId);
         return months.stream()
                 .filter(month -> month.getYearNum() != null && month.getMonthNum() != null)

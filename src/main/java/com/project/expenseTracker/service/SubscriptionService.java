@@ -9,6 +9,7 @@ import com.project.expenseTracker.exception.InvalidRequestException;
 import com.project.expenseTracker.exception.ResourceNotFoundException;
 import com.project.expenseTracker.repository.SubscriptionRepository;
 import com.project.expenseTracker.repository.UserRepository;
+import com.project.expenseTracker.security.SecurityUtils;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -28,8 +29,10 @@ public class SubscriptionService {
     private final SubscriptionRepository subscriptionRepository;
     private final UserRepository userRepository;
     private final ExpenseService expenseService;
+    private final SecurityUtils securityUtils;
 
     public SubscriptionSummaryDto getSubscriptionSummary(Long userId, YearMonth targetYm) {
+        securityUtils.verifyUserAccess(userId);
         LocalDate today = LocalDate.now();
         YearMonth ym = targetYm != null ? targetYm : YearMonth.from(today);
 
@@ -101,6 +104,7 @@ public class SubscriptionService {
 
     @Transactional
     public SubscriptionDto createSubscription(SubscriptionDto dto) {
+        securityUtils.verifyUserAccess(dto.getUserId());
         User user = userRepository.findById(dto.getUserId())
                 .orElseThrow(() -> new ResourceNotFoundException("User not found with id: " + dto.getUserId()));
 
@@ -122,6 +126,7 @@ public class SubscriptionService {
 
     @Transactional
     public SubscriptionDto updateSubscription(Long id, SubscriptionDto dto) {
+        securityUtils.verifyUserAccess(dto.getUserId());
         Subscription subscription = subscriptionRepository.findByIdAndUserId(id, dto.getUserId())
                 .orElseThrow(() -> new ResourceNotFoundException("Subscription not found with id: " + id));
 
@@ -150,6 +155,7 @@ public class SubscriptionService {
 
     @Transactional
     public void deleteSubscription(Long id, Long userId) {
+        securityUtils.verifyUserAccess(userId);
         Subscription subscription = subscriptionRepository.findByIdAndUserId(id, userId)
                 .orElseThrow(() -> new ResourceNotFoundException("Subscription not found with id: " + id));
         subscriptionRepository.delete(subscription);
@@ -157,6 +163,7 @@ public class SubscriptionService {
 
     @Transactional
     public SubscriptionDto toggleStatus(Long id, Long userId) {
+        securityUtils.verifyUserAccess(userId);
         Subscription subscription = subscriptionRepository.findByIdAndUserId(id, userId)
                 .orElseThrow(() -> new ResourceNotFoundException("Subscription not found with id: " + id));
 
@@ -168,6 +175,7 @@ public class SubscriptionService {
 
     @Transactional
     public long logSubscriptionExpense(Long id, Long userId, YearMonth requestedYm) {
+        securityUtils.verifyUserAccess(userId);
         Subscription subscription = subscriptionRepository.findByIdAndUserId(id, userId)
                 .orElseThrow(() -> new ResourceNotFoundException("Subscription not found with id: " + id));
 
@@ -175,12 +183,13 @@ public class SubscriptionService {
         int billingDay = subscription.getBillingDay() != null ? subscription.getBillingDay() : LocalDate.now().getDayOfMonth();
         int safeDay = Math.min(billingDay, ym.lengthOfMonth());
         String expenseDate = ym.atDay(safeDay).toString();
+        String formattedMonthName = MonthService.formatMonthTitleCase(ym.getMonth()) + "," + ym.getYear();
 
         ExpenseDto expenseDto = ExpenseDto.builder()
                 .description(subscription.getName() + " (Recurring)")
                 .amount(subscription.getAmount())
                 .date(expenseDate)
-                .monthName(ym.getMonth().name())
+                .monthName(formattedMonthName)
                 .yearMonth(ym)
                 .categoryName(subscription.getCategoryName() != null ? subscription.getCategoryName() : "Bills")
                 .userId(userId)
