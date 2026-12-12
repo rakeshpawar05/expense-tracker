@@ -80,4 +80,14 @@ public interface ExpenseRepository extends JpaRepository<Expense, Long> {
     """)
     Long countSearchResults(Long userId, Long monthId, String categoryName, String expenseName, 
                             String fromDate, String toDate);
+
+    @Query("""
+    select e from Expense e
+    join fetch e.month m
+    left join fetch e.category c
+    left join fetch e.event ev
+    join fetch e.user u
+    where m.id in :monthIds
+    """)
+    List<Expense> findAllByMonthIdInWithDetails(List<Long> monthIds);
 }

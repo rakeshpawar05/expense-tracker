@@ -18,7 +18,9 @@ import org.springframework.stereotype.Service;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 
 import java.time.YearMonth;
 
@@ -74,7 +76,21 @@ public class MonthService {
     public List<MonthDto> getMonths(Long userId, YearMonth yearMonth){
         List<Month> months = monthRepository.findByFilters(userId, yearMonth != null ? yearMonth.getMonthValue() : null,
                 yearMonth != null ? yearMonth.getYear() : null);
-        return months.stream().map(MonthService::mapEntityToDto).toList();
+        if (months.isEmpty()) {
+            return Collections.emptyList();
+        }
+
+        List<Long> monthIds = months.stream().map(Month::getId).toList();
+        Map<Long, List<com.project.expenseTracker.dto.ExpenseDto>> expensesByMonthId =
+                expenseRepository.findAllByMonthIdInWithDetails(monthIds).stream()
+                        .collect(Collectors.groupingBy(
+                                e -> e.getMonth().getId(),
+                                Collectors.mapping(ExpenseService::mapEntityToDTo, Collectors.toList())
+                        ));
+
+        return months.stream()
+                .map(month -> mapEntityToSummaryDto(month, expensesByMonthId.getOrDefault(month.getId(), Collections.emptyList())))
+                .toList();
     }
 
     @Transactional
@@ -121,6 +137,26 @@ public class MonthService {
                     .user(user)
                     .build();
         }
+    }
+
+    private static MonthDto mapEntityToSummaryDto(Month month, List<com.project.expenseTracker.dto.ExpenseDto> expenses) {
+        String displayName = month.getName();
+        if ((displayName == null || displayName.isBlank() || displayName.matches("\\d{4}-\\d{2}"))
+                && month.getMonthNum() != null) {
+            displayName = formatMonthTitleCase(java.time.Month.of(month.getMonthNum()));
+        }
+        return MonthDto.builder()
+                .id(month.getId())
+                .name(displayName + (month.getYear() != null ? "," + month.getYear() : ""))
+                .yearMonth(month.getYearNum() != null && month.getMonthNum() != null
+                        ? YearMonth.of(month.getYearNum(), month.getMonthNum())
+                        : null)
+                .earning(month.getEarning())
+                .userId(month.getUser().getId())
+                .categories(Collections.emptyList())
+                .expenses(expenses)
+                .savings(Collections.emptyList())
+                .build();
     }
 
     public static MonthDto mapEntityToDto(Month month){

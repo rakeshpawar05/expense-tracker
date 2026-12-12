@@ -17,7 +17,7 @@ public interface MonthRepository extends JpaRepository<Month, Long> {
 
     @Query("""
     select m from Month m
-    join User u on u.id=m.user.id
+    join fetch m.user u
     where (:monthNum is null or m.monthNum=:monthNum)
     and (:yearNum is null or m.yearNum=:yearNum)
     and (:userId is null or m.user.id=:userId)
