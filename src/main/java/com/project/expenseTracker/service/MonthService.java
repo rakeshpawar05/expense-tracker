@@ -213,4 +213,17 @@ public class MonthService {
         return monthRepository.findByMonthNumAndYearNumAndUserId(yearMonth.getMonthValue(), yearMonth.getYear(), userId);
     }
 
+    public Month getOrCreateMonthEntity(User user, YearMonth yearMonth) {
+        YearMonth target = yearMonth != null ? yearMonth : YearMonth.now();
+        return monthRepository.findByMonthNumAndYearNumAndUserId(target.getMonthValue(), target.getYear(), user.getId())
+                .orElseGet(() -> monthRepository.save(Month.builder()
+                        .name(formatMonthTitleCase(target.getMonth()))
+                        .year(target.getYear())
+                        .yearNum(target.getYear())
+                        .monthNum(target.getMonthValue())
+                        .earning(0.0)
+                        .user(user)
+                        .build()));
+    }
+
 }

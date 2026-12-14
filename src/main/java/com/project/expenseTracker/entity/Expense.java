@@ -1,6 +1,7 @@
 package com.project.expenseTracker.entity;
 
 import com.fasterxml.jackson.annotation.JsonManagedReference;
+import com.project.expenseTracker.enums.PaymentMode;
 import jakarta.persistence.*;
 import lombok.*;
 
@@ -44,4 +45,14 @@ public class Expense {
     @ManyToOne
     @JoinColumn(name = "user_id", nullable = false)
     private User user;
+
+    @Builder.Default
+    @Enumerated(EnumType.STRING)
+    @Column(name = "payment_mode", nullable = false, length = 20)
+    private PaymentMode paymentMode = PaymentMode.BANK;
+
+    @JsonManagedReference
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "credit_card_id")
+    private CreditCard creditCard;
 }

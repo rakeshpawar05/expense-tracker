@@ -1,6 +1,7 @@
 package com.project.expenseTracker.repository;
 
 import com.project.expenseTracker.entity.Expense;
+import com.project.expenseTracker.enums.PaymentMode;
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Modifying;
@@ -125,4 +126,21 @@ public interface ExpenseRepository extends JpaRepository<Expense, Long> {
     where ev.id in :eventIds
     """)
     List<Expense> findAllByEventIdInWithDetails(List<Long> eventIds);
+
+    long countByCreditCardId(Long creditCardId);
+
+    @Query("""
+    select e from Expense e
+    left join fetch e.creditCard cc
+    where e.user.id = :userId
+    and e.paymentMode = :paymentMode
+    """)
+    List<Expense> findAllByUserIdAndPaymentMode(Long userId, PaymentMode paymentMode);
+
+    @Query("""
+    select e from Expense e
+    left join fetch e.creditCard cc
+    where e.creditCard.id = :creditCardId
+    """)
+    List<Expense> findAllByCreditCardId(Long creditCardId);
 }
