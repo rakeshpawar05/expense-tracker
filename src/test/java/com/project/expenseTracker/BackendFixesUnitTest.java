@@ -9,7 +9,9 @@ import com.project.expenseTracker.dto.DashboardDto;
 import com.project.expenseTracker.dto.EventDto;
 import com.project.expenseTracker.dto.ExpenseDto;
 import com.project.expenseTracker.dto.ExpenseSearchResponseDto;
+import com.project.expenseTracker.dto.MonthlyTrendDto;
 import com.project.expenseTracker.dto.RecordCardPaymentRequest;
+import com.project.expenseTracker.dto.SavingGoalDto;
 import com.project.expenseTracker.dto.UpdatePasswordRequest;
 import com.project.expenseTracker.dto.UpdateProfileRequest;
 import com.project.expenseTracker.dto.UserDto;
@@ -24,6 +26,7 @@ import com.project.expenseTracker.exception.DuplicateResourceException;
 import com.project.expenseTracker.exception.GlobalExceptionHandler;
 import com.project.expenseTracker.exception.InvalidRequestException;
 import com.project.expenseTracker.repository.*;
+import com.project.expenseTracker.security.AuthRateLimitFilter;
 import com.project.expenseTracker.security.JwtService;
 import com.project.expenseTracker.security.SecurityUtils;
 import com.project.expenseTracker.security.UserInfoDetails;
@@ -46,6 +49,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.time.Instant;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.YearMonth;
@@ -55,8 +59,7 @@ import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
-import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
@@ -68,6 +71,7 @@ class BackendFixesUnitTest {
     @Mock private UserRepository userRepository;
     @Mock private EventRepository eventRepository;
     @Mock private SavingRepository savingRepository;
+    @Mock private SavingGoalRepository savingGoalRepository;
     @Mock private SubscriptionRepository subscriptionRepository;
     @Mock private CreditCardRepository creditCardRepository;
     @Mock private CreditCardPaymentRepository creditCardPaymentRepository;
@@ -189,7 +193,7 @@ class BackendFixesUnitTest {
     void categoryAndEventServices_rejectDuplicatesAndUnlinkSavingsOnDelete() {
         SecurityUtils utils = new SecurityUtils();
         CategoryService catSvc = new CategoryService(
-                categoryRepository, userRepository, monthService, expenseRepository, savingRepository, utils
+                categoryRepository, userRepository, monthService, expenseRepository, savingRepository, emailService, utils
         );
         EventService evtSvc = new EventService(
                 eventRepository, userRepository, expenseRepository, savingRepository, utils
@@ -550,7 +554,7 @@ class BackendFixesUnitTest {
         SecurityUtils utils = new SecurityUtils();
         DashboardService svc = new DashboardService(
                 userRepository, monthService, expenseService, expenseRepository,
-                creditCardPaymentRepository, creditCardService, utils
+                monthRepository, savingRepository, creditCardPaymentRepository, creditCardService, utils
         );
 
         User user = User.builder().id(1L).name("U").email("u@e.com").password("pw").build();
@@ -590,5 +594,220 @@ class BackendFixesUnitTest {
         assertEquals(40000.0, dto.getCashFlowBalance()); // 90k - 30k UPI - 20k CC bill paid
         assertEquals(10000, dto.getTotalCardUnpaidDue());
         assertTrue(dto.isHasCreditCards());
+    }
+
+    @Test
+    void authRateLimitFilter_enforcesSlidingWindowLimits() {
+        AuthRateLimitFilter filter = new AuthRateLimitFilter();
+        Instant t0 = Instant.parse("2026-12-14T10:00:00Z");
+
+        for (int i = 0; i < 5; i++) {
+            assertTrue(filter.allowRequest("/api/auth/forgot-password:1.2.3.4", 5, 600, t0.plusSeconds(i)));
+        }
+        assertFalse(filter.allowRequest("/api/auth/forgot-password:1.2.3.4", 5, 600, t0.plusSeconds(10)));
+        assertTrue(filter.allowRequest("/api/auth/forgot-password:9.9.9.9", 5, 600, t0.plusSeconds(10)));
+        assertTrue(filter.allowRequest("/api/auth/forgot-password:1.2.3.4", 5, 600, t0.plusSeconds(601)));
+    }
+
+    @Test
+    void monthService_copyPreviousMonthCategoriesAndBudgets_skipsDuplicates() {
+        SecurityUtils utils = new SecurityUtils();
+        MonthService svc = new MonthService(
+                monthRepository, userRepository, categoryRepository, expenseRepository, savingRepository,
+                creditCardPaymentRepository, utils
+        );
+
+        User user = User.builder().id(1L).name("U").email("u@e.com").password("pw").build();
+        Month dec = Month.builder().id(10L).name("December").year(2026).yearNum(2026).monthNum(12).user(user).build();
+        Month jan = Month.builder().id(11L).name("January").year(2027).yearNum(2027).monthNum(1).user(user).build();
+
+        Category decFood = Category.builder().id(1L).name("Food").monthlyBudget(8000).alertSentPct(100).month(dec).user(user).build();
+        Category decBills = Category.builder().id(2L).name("Bills").monthlyBudget(4000).alertSentPct(80).month(dec).user(user).build();
+        Category janExistingFood = Category.builder().id(3L).name("food").month(jan).user(user).build();
+
+        when(monthRepository.findByUserId(1L)).thenReturn(List.of(dec, jan));
+        when(categoryRepository.findByMonthId(10L)).thenReturn(List.of(decFood, decBills));
+        when(categoryRepository.findByMonthId(11L)).thenReturn(List.of(janExistingFood));
+
+        int copied = svc.copyPreviousMonthCategoriesAndBudgets(user, jan);
+        assertEquals(1, copied);
+        verify(categoryRepository).saveAll(argThat(list -> {
+            List<Category> items = (List<Category>) list;
+            return items.size() == 1
+                    && "Bills".equals(items.get(0).getName())
+                    && Integer.valueOf(4000).equals(items.get(0).getMonthlyBudget())
+                    && Integer.valueOf(0).equals(items.get(0).getAlertSentPct());
+        }));
+    }
+
+    @Test
+    void categoryService_evaluateBudgetAlert_sendsOnceAt80And100OnlyWhenOptedIn() {
+        SecurityUtils utils = new SecurityUtils();
+        CategoryService catSvc = new CategoryService(
+                categoryRepository, userRepository, monthService, expenseRepository, savingRepository, emailService, utils
+        );
+
+        User user = User.builder().id(1L).name("Rakesh").email("r@e.com").password("pw")
+                .emailVerified(true).budgetAlertsEnabled(true).build();
+        Month dec = Month.builder().id(10L).name("December").year(2026).yearNum(2026).monthNum(12).user(user).build();
+        Category food = Category.builder().id(7L).name("Food").monthlyBudget(10000).alertSentPct(0).month(dec).user(user).build();
+
+        Expense splitExpense = Expense.builder().id(1L).amount(10000).reimbursableAmount(1500).build(); // net = 8500 (85%)
+        when(expenseRepository.findByCategoryId(7L)).thenReturn(List.of(splitExpense));
+        when(emailService.sendBudgetAlertEmail("r@e.com", "Rakesh", "Food", "December,2026", 8500, 10000, 80))
+                .thenReturn(true);
+
+        catSvc.evaluateBudgetAlert(food);
+        assertEquals(80, food.getAlertSentPct());
+        verify(emailService, times(1)).sendBudgetAlertEmail(any(), any(), any(), any(), eq(8500), eq(10000), eq(80));
+
+        // Repeat at 85% does not re-send
+        catSvc.evaluateBudgetAlert(food);
+        verify(emailService, times(1)).sendBudgetAlertEmail(any(), any(), any(), any(), anyInt(), anyInt(), anyInt());
+    }
+
+    @Test
+    void expenseService_splitsBulkAndReimbursementToggle_workCorrectly() {
+        SecurityUtils utils = new SecurityUtils();
+        ExpenseService svc = new ExpenseService(
+                expenseRepository, monthRepository, categoryRepository, userRepository,
+                monthService, categoryService, eventRepository, creditCardRepository, utils
+        );
+
+        User user = User.builder().id(1L).name("U").email("u@e.com").password("pw").build();
+        UserInfoDetails principal = new UserInfoDetails(1L, "u@e.com", "pw", true);
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities()));
+
+        Month dec = Month.builder().id(10L).name("December").year(2026).yearNum(2026).monthNum(12).user(user).build();
+        Expense dinner = Expense.builder().id(30L).description("Group Dinner").amount(3000)
+                .reimbursableAmount(2000).reimbursed(false).date("2026-12-10").month(dec).user(user)
+                .paymentMode(PaymentMode.CREDIT_CARD).build();
+
+        assertEquals(1000, dinner.getNetAmount());
+
+        when(expenseRepository.findById(30L)).thenReturn(Optional.of(dinner));
+        when(expenseRepository.save(any(Expense.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        ExpenseDto toggled = svc.toggleReimbursementSettled(30L);
+        assertTrue(toggled.getReimbursed());
+        assertNotNull(toggled.getReimbursedDate());
+        assertEquals(1000, toggled.getNetAmount());
+
+        when(userRepository.findById(1L)).thenReturn(Optional.of(user));
+        when(monthService.getMonthByUserIdAndYearMonth(1L, YearMonth.of(2026, 12))).thenReturn(Optional.of(dec));
+        assertThrows(InvalidRequestException.class, () -> svc.createExpense(ExpenseDto.builder()
+                .description("Invalid split").amount(500).reimbursableAmount(600)
+                .date("2026-12-11").userId(1L).build()));
+    }
+
+    @Test
+    void savingGoalService_computesProgressAndClearsLinkOnDelete() {
+        SecurityUtils utils = new SecurityUtils();
+        SavingGoalService svc = new SavingGoalService(savingGoalRepository, savingRepository, userRepository, utils);
+
+        User user = User.builder().id(1L).name("U").email("u@e.com").password("pw").build();
+        UserInfoDetails principal = new UserInfoDetails(1L, "u@e.com", "pw", true);
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities()));
+
+        SavingGoal goal = SavingGoal.builder().id(3L).name("Emergency Fund").targetAmount(150000).user(user).build();
+        Saving s1 = Saving.builder().id(1L).amount(25000).savingGoal(goal).user(user).build();
+        Saving s2 = Saving.builder().id(2L).amount(35000).savingGoal(goal).user(user).build();
+
+        when(savingGoalRepository.findByUserIdOrderByIdAsc(1L)).thenReturn(List.of(goal));
+        when(savingRepository.findAllByUserIdWithGoal(1L)).thenReturn(List.of(s1, s2));
+
+        List<SavingGoalDto> goals = svc.getGoals(1L);
+        assertEquals(1, goals.size());
+        assertEquals(60000, goals.get(0).getSavedAmount());
+        assertEquals(90000, goals.get(0).getRemainingAmount());
+        assertEquals(40.0, goals.get(0).getProgressPercent());
+
+        when(savingGoalRepository.findById(3L)).thenReturn(Optional.of(goal));
+        svc.deleteGoal(3L);
+        verify(savingRepository).clearSavingGoalFromSavings(3L);
+        verify(savingGoalRepository).deleteById(3L);
+    }
+
+    @Test
+    void subscriptionService_dailyAutomation_autoLogsCardAndSendsReminder() {
+        SecurityUtils utils = new SecurityUtils();
+        SubscriptionService svc = new SubscriptionService(
+                subscriptionRepository, userRepository, creditCardRepository, expenseService, emailService, utils
+        );
+
+        User user = User.builder().id(1L).name("Rakesh").email("r@e.com").password("pw")
+                .emailVerified(true).subscriptionRemindersEnabled(true).build();
+        CreditCard card = CreditCard.builder().id(9L).name("HDFC").user(user).archived(false).build();
+
+        Subscription dueAutoSub = Subscription.builder()
+                .id(1L).name("Netflix").amount(649).billingCycle("MONTHLY").billingDay(14)
+                .categoryName("Entertainment").status("ACTIVE").autoLog(true).creditCard(card).user(user).build();
+
+        Subscription upcomingReminderSub = Subscription.builder()
+                .id(2L).name("Internet").amount(999).billingCycle("MONTHLY").billingDay(16)
+                .categoryName("Bills").paymentMethod("UPI AutoPay").status("ACTIVE")
+                .autoLog(false).reminderEmailEnabled(true).user(user).build();
+
+        when(subscriptionRepository.findAllActiveAutomatedWithUserAndCard()).thenReturn(List.of(dueAutoSub, upcomingReminderSub));
+        when(expenseService.createExpenseForUser(eq(user), any(ExpenseDto.class))).thenReturn(901L);
+        when(emailService.sendSubscriptionReminderEmail("r@e.com", "Rakesh", "Internet", 999, "2026-12-16", "UPI AutoPay"))
+                .thenReturn(true);
+
+        svc.processDailySubscriptions(LocalDate.of(2026, 12, 14));
+
+        verify(expenseService).createExpenseForUser(eq(user), argThat(dto ->
+                PaymentMode.CREDIT_CARD.equals(dto.getPaymentMode())
+                        && Long.valueOf(9L).equals(dto.getCreditCardId())
+                        && Integer.valueOf(649).equals(dto.getAmount())));
+        assertEquals("2026-12-14", dueAutoSub.getLastBilledDate());
+        assertEquals("2026-12-16", upcomingReminderSub.getLastReminderCycle());
+    }
+
+    @Test
+    void dashboardService_splitsAnd12MonthTrends_computeCorrectTotals() {
+        SecurityUtils utils = new SecurityUtils();
+        DashboardService svc = new DashboardService(
+                userRepository, monthService, expenseService, expenseRepository,
+                monthRepository, savingRepository, creditCardPaymentRepository, creditCardService, utils
+        );
+
+        User user = User.builder().id(1L).name("U").email("u@e.com").password("pw").build();
+        UserInfoDetails principal = new UserInfoDetails(1L, "u@e.com", "pw", true);
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities()));
+
+        Month nov = Month.builder().id(19L).name("November").year(2026).yearNum(2026).monthNum(11).earning(80000.0).user(user).build();
+        Month dec = Month.builder().id(20L).name("December").year(2026).yearNum(2026).monthNum(12).earning(90000.0).user(user).build();
+
+        Expense splitBank = Expense.builder().id(1L).description("Dinner").amount(3000).reimbursableAmount(2000)
+                .reimbursed(false).date("2026-12-05").month(dec).user(user).paymentMode(PaymentMode.BANK).build();
+        Saving decSaving = Saving.builder().id(10L).amount(15000).month(dec).user(user).build();
+
+        when(userRepository.findById(1L)).thenReturn(Optional.of(user));
+        when(creditCardService.getCardsOverview(1L)).thenReturn(CreditCardOverviewResponseDto.builder()
+                .cards(Collections.emptyList()).totalUnpaidDue(0).build());
+        when(monthService.getMonthByUserIdAndYearMonth(1L, YearMonth.of(2026, 12))).thenReturn(Optional.of(dec));
+        when(expenseRepository.findAllByMonthIdInWithDetails(List.of(20L))).thenReturn(List.of(splitBank));
+        when(creditCardPaymentRepository.findByUserIdAndMonthId(1L, 20L)).thenReturn(Collections.emptyList());
+
+        DashboardDto dash = svc.getDashboardData(1L, YearMonth.of(2026, 12));
+        assertEquals(1000.0, dash.getTotalExpense());           // Personal share only
+        assertEquals(2000.0, dash.getPendingReimbursementTotal());
+        assertEquals(87000.0, dash.getCashFlowBalance());       // 3000 left bank until settled
+
+        when(monthRepository.findByUserId(1L)).thenReturn(List.of(dec, nov));
+        when(expenseRepository.findAllByMonthIdInWithDetails(List.of(19L, 20L))).thenReturn(List.of(splitBank));
+        when(savingRepository.findAllByMonthIdInWithDetails(List.of(19L, 20L))).thenReturn(List.of(decSaving));
+        when(creditCardPaymentRepository.findByUserIdAndMonthIdIn(1L, List.of(19L, 20L))).thenReturn(Collections.emptyList());
+
+        List<MonthlyTrendDto> trends = svc.getMonthlyTrends(1L, 12);
+        assertEquals(2, trends.size());
+        assertEquals(YearMonth.of(2026, 11), trends.get(0).getYearMonth());
+        assertEquals(YearMonth.of(2026, 12), trends.get(1).getYearMonth());
+        assertEquals(1000.0, trends.get(1).getExpenses());
+        assertEquals(15000.0, trends.get(1).getSavings());
+        assertEquals(89000.0, trends.get(1).getNetSurplus());
     }
 }

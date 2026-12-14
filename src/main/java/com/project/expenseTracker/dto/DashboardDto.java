@@ -25,6 +25,7 @@ public class DashboardDto {
     private Double creditCardExpenseTotal;
     private Double cardBillsPaidTotal;
     private Double cashFlowBalance;
+    private Double pendingReimbursementTotal;
     private Integer totalCardUnpaidDue;
     private String nearestCardDueDate;
     private boolean hasCreditCards;

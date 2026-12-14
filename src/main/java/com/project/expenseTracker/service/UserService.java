@@ -181,6 +181,12 @@ public class UserService implements UserDetailsService {
         User user = repository.findById(userId)
                 .orElseThrow(() -> new ResourceNotFoundException("User not found"));
         user.setName(request.getName().trim());
+        if (request.getBudgetAlertsEnabled() != null) {
+            user.setBudgetAlertsEnabled(request.getBudgetAlertsEnabled());
+        }
+        if (request.getSubscriptionRemindersEnabled() != null) {
+            user.setSubscriptionRemindersEnabled(request.getSubscriptionRemindersEnabled());
+        }
         User saved = repository.save(user);
         return buildProfileDto(saved);
     }
@@ -266,6 +272,8 @@ public class UserService implements UserDetailsService {
                 .name(user.getName())
                 .email(user.getEmail())
                 .emailVerified(user.isEmailVerified())
+                .budgetAlertsEnabled(user.isBudgetAlertsEnabled())
+                .subscriptionRemindersEnabled(user.isSubscriptionRemindersEnabled())
                 .totalMonths(monthRepository.countByUserId(uid))
                 .totalExpenses(expenseRepository.countByUserId(uid))
                 .totalSubscriptions(subscriptionRepository.countByUserId(uid))

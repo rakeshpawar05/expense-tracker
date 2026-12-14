@@ -25,6 +25,12 @@ public class CategoryDto {
     private String monthName;
     private YearMonth yearMonth;
 
+    private Integer monthlyBudget;
+    private Boolean clearBudget;
+    private Double spentAmount;
+    private Double budgetPercent;
+    private Integer alertSentPct;
+
     private List<ExpenseDto> expenses;
 
     private List<SavingDto> savings;

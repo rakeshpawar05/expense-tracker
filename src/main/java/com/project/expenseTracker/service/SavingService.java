@@ -29,6 +29,7 @@ public class SavingService {
     private final MonthService monthService;
     private final CategoryService categoryService;
     private final EventRepository eventRepository;
+    private final SavingGoalRepository savingGoalRepository;
     private final SecurityUtils securityUtils;
 
     public long createSaving(SavingDto savingDto) {
@@ -94,7 +95,9 @@ public class SavingService {
             }
         }
 
+        SavingGoal savingGoal = resolveSavingGoal(user.getId(), savingDto.getSavingGoalId());
         Saving saving = mapDtoToEntity(null, savingDto, month, category.orElse(null), user, event.orElse(null));
+        saving.setSavingGoal(savingGoal);
         return savingRepository.save(saving).getId();
     }
 
@@ -165,8 +168,26 @@ public class SavingService {
             existingSaving.setEvent(null);
         }
 
+        if (savingDto.getSavingGoalId() != null) {
+            existingSaving.setSavingGoal(resolveSavingGoal(existingSaving.getUser().getId(), savingDto.getSavingGoalId()));
+        } else if (savingDto.getSavingGoalId() == null && existingSaving.getSavingGoal() != null) {
+            existingSaving.setSavingGoal(null);
+        }
+
         Saving saving = savingRepository.save(existingSaving);
         return mapEntityToDTo(saving);
+    }
+
+    private SavingGoal resolveSavingGoal(Long userId, Long savingGoalId) {
+        if (savingGoalId == null) {
+            return null;
+        }
+        SavingGoal goal = savingGoalRepository.findById(savingGoalId)
+                .orElseThrow(() -> new ResourceNotFoundException("Savings goal not found"));
+        if (!goal.getUser().getId().equals(userId)) {
+            throw new InvalidRequestException("Savings goal does not belong to user");
+        }
+        return goal;
     }
 
     public SavingDto getSavingById(Long id){
@@ -222,6 +243,8 @@ public class SavingService {
                 .eventName(saving.getEvent() != null ? saving.getEvent().getName() : null)
                 .categoryName(saving.getCategory() != null ? saving.getCategory().getName() : null)
                 .userId(saving.getUser().getId())
+                .savingGoalId(saving.getSavingGoal() != null ? saving.getSavingGoal().getId() : null)
+                .savingGoalName(saving.getSavingGoal() != null ? saving.getSavingGoal().getName() : null)
                 .build();
     }
 

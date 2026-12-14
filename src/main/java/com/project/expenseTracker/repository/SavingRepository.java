@@ -26,11 +26,39 @@ public interface SavingRepository extends JpaRepository<Saving, Long> {
     @Query("update Saving s set s.event = null where s.event.id = :eventId")
     int clearEventFromSavings(Long eventId);
 
+    @Modifying(clearAutomatically = true, flushAutomatically = true)
+    @Query("update Saving s set s.savingGoal = null where s.savingGoal.id = :savingGoalId")
+    int clearSavingGoalFromSavings(Long savingGoalId);
+
+    @Query("""
+    select s from Saving s
+    join fetch s.month m
+    left join fetch s.category c
+    left join fetch s.event ev
+    left join fetch s.savingGoal g
+    join fetch s.user u
+    where u.id = :userId
+    order by s.date desc, s.id desc
+    """)
+    List<Saving> findAllByUserIdWithGoal(Long userId);
+
+    @Query("""
+    select s from Saving s
+    join fetch s.month m
+    left join fetch s.category c
+    left join fetch s.event ev
+    left join fetch s.savingGoal g
+    join fetch s.user u
+    where m.id in :monthIds
+    """)
+    List<Saving> findAllByMonthIdInWithDetails(List<Long> monthIds);
+
     @Query("""
     select e from Saving e
     join fetch e.month m
     left join fetch e.category c
     left join fetch e.event ev
+    left join fetch e.savingGoal g
     join fetch e.user u
     where (:monthNum is null or m.monthNum=:monthNum)
     and (:yearNum is null or m.yearNum=:yearNum)

@@ -3,10 +3,13 @@ package com.project.expenseTracker.service;
 import com.project.expenseTracker.dto.ExpenseDto;
 import com.project.expenseTracker.dto.SubscriptionDto;
 import com.project.expenseTracker.dto.SubscriptionSummaryDto;
+import com.project.expenseTracker.entity.CreditCard;
 import com.project.expenseTracker.entity.Subscription;
 import com.project.expenseTracker.entity.User;
+import com.project.expenseTracker.enums.PaymentMode;
 import com.project.expenseTracker.exception.InvalidRequestException;
 import com.project.expenseTracker.exception.ResourceNotFoundException;
+import com.project.expenseTracker.repository.CreditCardRepository;
 import com.project.expenseTracker.repository.SubscriptionRepository;
 import com.project.expenseTracker.repository.UserRepository;
 import com.project.expenseTracker.security.SecurityUtils;
@@ -28,7 +31,9 @@ public class SubscriptionService {
 
     private final SubscriptionRepository subscriptionRepository;
     private final UserRepository userRepository;
+    private final CreditCardRepository creditCardRepository;
     private final ExpenseService expenseService;
+    private final EmailService emailService;
     private final SecurityUtils securityUtils;
 
     public SubscriptionSummaryDto getSubscriptionSummary(Long userId, YearMonth targetYm) {
@@ -80,6 +85,10 @@ public class SubscriptionService {
                     .lastBilledDate(sub.getLastBilledDate())
                     .nextDueDate(dueDateThisMonth.toString())
                     .notes(sub.getNotes())
+                    .autoLog(sub.isAutoLog())
+                    .reminderEmailEnabled(sub.isReminderEmailEnabled())
+                    .creditCardId(sub.getCreditCard() != null && !sub.getCreditCard().isArchived() ? sub.getCreditCard().getId() : null)
+                    .creditCardName(sub.getCreditCard() != null && !sub.getCreditCard().isArchived() ? sub.getCreditCard().getName() : null)
                     .userId(userId)
                     .daysUntilDue((int) daysUntil)
                     .isDueSoon(isDueSoon)
@@ -108,15 +117,23 @@ public class SubscriptionService {
         User user = userRepository.findById(dto.getUserId())
                 .orElseThrow(() -> new ResourceNotFoundException("User not found with id: " + dto.getUserId()));
 
+        CreditCard card = resolveCreditCard(user.getId(), dto.getCreditCardId());
+        String paymentLabel = dto.getPaymentMethod() != null && !dto.getPaymentMethod().isBlank()
+                ? dto.getPaymentMethod().trim()
+                : (card != null ? card.getName() : "AutoPay");
+
         Subscription subscription = Subscription.builder()
                 .name(dto.getName().trim())
                 .amount(dto.getAmount())
                 .billingCycle(dto.getBillingCycle() != null ? dto.getBillingCycle().toUpperCase() : "MONTHLY")
                 .billingDay(dto.getBillingDay() != null ? Math.max(1, Math.min(31, dto.getBillingDay())) : 1)
                 .categoryName(dto.getCategoryName() != null ? dto.getCategoryName().trim() : "Bills")
-                .paymentMethod(dto.getPaymentMethod() != null ? dto.getPaymentMethod().trim() : "AutoPay")
+                .paymentMethod(paymentLabel)
                 .status(dto.getStatus() != null ? dto.getStatus().toUpperCase() : "ACTIVE")
                 .notes(dto.getNotes())
+                .autoLog(dto.isAutoLog())
+                .reminderEmailEnabled(dto.isReminderEmailEnabled())
+                .creditCard(card)
                 .user(user)
                 .build();
 
@@ -148,9 +165,27 @@ public class SubscriptionService {
             subscription.setStatus(dto.getStatus().toUpperCase());
         }
         subscription.setNotes(dto.getNotes());
+        subscription.setAutoLog(dto.isAutoLog());
+        subscription.setReminderEmailEnabled(dto.isReminderEmailEnabled());
+        subscription.setCreditCard(resolveCreditCard(dto.getUserId(), dto.getCreditCardId()));
 
         Subscription saved = subscriptionRepository.save(subscription);
         return mapEntityToDto(saved);
+    }
+
+    private CreditCard resolveCreditCard(Long userId, Long creditCardId) {
+        if (creditCardId == null) {
+            return null;
+        }
+        CreditCard card = creditCardRepository.findById(creditCardId)
+                .orElseThrow(() -> new ResourceNotFoundException("Credit card not found"));
+        if (!card.getUser().getId().equals(userId)) {
+            throw new InvalidRequestException("Credit card does not belong to user");
+        }
+        if (card.isArchived()) {
+            throw new InvalidRequestException("Cannot link subscription to an archived card");
+        }
+        return card;
     }
 
     @Transactional
@@ -182,27 +217,100 @@ public class SubscriptionService {
         YearMonth ym = requestedYm != null ? requestedYm : YearMonth.now();
         int billingDay = subscription.getBillingDay() != null ? subscription.getBillingDay() : LocalDate.now().getDayOfMonth();
         int safeDay = Math.min(billingDay, ym.lengthOfMonth());
-        String expenseDate = ym.atDay(safeDay).toString();
+        LocalDate expenseDate = ym.atDay(safeDay);
+        return logSubscriptionForDate(subscription, expenseDate, true);
+    }
+
+    @Transactional
+    public void processDailySubscriptions(LocalDate today) {
+        List<Subscription> subs = subscriptionRepository.findAllActiveAutomatedWithUserAndCard();
+        for (Subscription sub : subs) {
+            try {
+                LocalDate dueDate = computeNextDueDate(today, sub);
+                if (sub.isAutoLog() && !today.isBefore(dueDate)) {
+                    logSubscriptionForDate(sub, dueDate, false);
+                    continue;
+                }
+                User user = sub.getUser();
+                if (sub.isReminderEmailEnabled() && user != null
+                        && user.isEmailVerified() && user.isSubscriptionRemindersEnabled()) {
+                    long daysUntil = ChronoUnit.DAYS.between(today, dueDate);
+                    String cycleKey = dueDate.toString();
+                    if (daysUntil >= 0 && daysUntil <= 3 && !cycleKey.equals(sub.getLastReminderCycle())) {
+                        String payLabel = sub.getCreditCard() != null && !sub.getCreditCard().isArchived()
+                                ? sub.getCreditCard().getName()
+                                : sub.getPaymentMethod();
+                        boolean sent = emailService.sendSubscriptionReminderEmail(
+                                user.getEmail(),
+                                user.getName(),
+                                sub.getName(),
+                                sub.getAmount() != null ? sub.getAmount() : 0,
+                                dueDate.toString(),
+                                payLabel
+                        );
+                        if (sent) {
+                            sub.setLastReminderCycle(cycleKey);
+                            subscriptionRepository.save(sub);
+                        }
+                    }
+                }
+            } catch (Exception ex) {
+                log.error("Failed subscription automation for sub {}: {}", sub.getId(), ex.getMessage());
+            }
+        }
+    }
+
+    private long logSubscriptionForDate(Subscription subscription, LocalDate expenseDate, boolean useSecuredPath) {
+        YearMonth ym = YearMonth.from(expenseDate);
         String formattedMonthName = MonthService.formatMonthTitleCase(ym.getMonth()) + "," + ym.getYear();
+        CreditCard card = subscription.getCreditCard();
+        boolean useCard = card != null && !card.isArchived();
 
         ExpenseDto expenseDto = ExpenseDto.builder()
                 .description(subscription.getName() + " (Recurring)")
                 .amount(subscription.getAmount())
-                .date(expenseDate)
+                .date(expenseDate.toString())
                 .monthName(formattedMonthName)
                 .yearMonth(ym)
                 .categoryName(subscription.getCategoryName() != null ? subscription.getCategoryName() : "Bills")
-                .userId(userId)
+                .userId(subscription.getUser().getId())
+                .paymentMode(useCard ? PaymentMode.CREDIT_CARD : PaymentMode.BANK)
+                .creditCardId(useCard ? card.getId() : null)
                 .build();
 
-        long expenseId = expenseService.createExpense(expenseDto);
+        long expenseId = useSecuredPath
+                ? expenseService.createExpense(expenseDto)
+                : expenseService.createExpenseForUser(subscription.getUser(), expenseDto);
 
-        // Update last billed date on subscription
-        subscription.setLastBilledDate(expenseDate);
+        subscription.setLastBilledDate(expenseDate.toString());
         subscriptionRepository.save(subscription);
-
-        log.info("Logged recurring subscription '{}' as expense id: {} for cycle: {}", subscription.getName(), expenseId, ym);
+        log.info("Logged recurring subscription '{}' as expense id: {} on {}", subscription.getName(), expenseId, expenseDate);
         return expenseId;
+    }
+
+    public LocalDate computeNextDueDate(LocalDate today, Subscription sub) {
+        int billingDay = sub.getBillingDay() != null ? sub.getBillingDay() : 1;
+        String cycle = sub.getBillingCycle() != null ? sub.getBillingCycle().toUpperCase() : "MONTHLY";
+        if (sub.getLastBilledDate() == null || sub.getLastBilledDate().isBlank()) {
+            YearMonth ym = YearMonth.from(today);
+            return ym.atDay(Math.min(billingDay, ym.lengthOfMonth()));
+        }
+        LocalDate last = LocalDate.parse(sub.getLastBilledDate());
+        return switch (cycle) {
+            case "WEEKLY" -> last.plusWeeks(1);
+            case "QUARTERLY" -> {
+                YearMonth nextYm = YearMonth.from(last).plusMonths(3);
+                yield nextYm.atDay(Math.min(billingDay, nextYm.lengthOfMonth()));
+            }
+            case "YEARLY", "ANNUAL" -> {
+                YearMonth nextYm = YearMonth.from(last).plusYears(1);
+                yield nextYm.atDay(Math.min(billingDay, nextYm.lengthOfMonth()));
+            }
+            default -> {
+                YearMonth nextYm = YearMonth.from(last).plusMonths(1);
+                yield nextYm.atDay(Math.min(billingDay, nextYm.lengthOfMonth()));
+            }
+        };
     }
 
     private double calculateMonthlyEquivalent(int amount, String cycle) {
@@ -228,6 +336,10 @@ public class SubscriptionService {
                 .lastBilledDate(sub.getLastBilledDate())
                 .nextDueDate(sub.getNextDueDate())
                 .notes(sub.getNotes())
+                .autoLog(sub.isAutoLog())
+                .reminderEmailEnabled(sub.isReminderEmailEnabled())
+                .creditCardId(sub.getCreditCard() != null && !sub.getCreditCard().isArchived() ? sub.getCreditCard().getId() : null)
+                .creditCardName(sub.getCreditCard() != null && !sub.getCreditCard().isArchived() ? sub.getCreditCard().getName() : null)
                 .userId(sub.getUser() != null ? sub.getUser().getId() : null)
                 .build();
     }

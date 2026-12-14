@@ -45,7 +45,14 @@ public class ExpenseService {
         User user = userRepository.findById(expenseDto.getUserId()).orElseThrow(
                 () -> new ResourceNotFoundException("User not found")
         );
+        return createExpenseForUser(user, expenseDto, true);
+    }
 
+    public long createExpenseForUser(User user, ExpenseDto expenseDto) {
+        return createExpenseForUser(user, expenseDto, false);
+    }
+
+    private long createExpenseForUser(User user, ExpenseDto expenseDto, boolean useSecuredService) {
         YearMonth targetYearMonth = expenseDto.getYearMonth();
         if (expenseDto.getDate() != null && !expenseDto.getDate().isBlank()) {
             try {
@@ -54,25 +61,29 @@ public class ExpenseService {
             }
         }
 
-        Optional<Month> monthOptional = monthService.getMonthByUserIdAndYearMonth(expenseDto.getUserId(), targetYearMonth);
+        Optional<Month> monthOptional = monthService.getMonthByUserIdAndYearMonth(user.getId(), targetYearMonth);
 
         Month month;
         if (monthOptional.isEmpty()) {
-            String autoMonthName = expenseDto.getMonthName();
-            if ((autoMonthName == null || autoMonthName.isBlank()) && targetYearMonth != null) {
-                String rawMonth = targetYearMonth.getMonth().name();
-                autoMonthName = rawMonth.substring(0, 1).toUpperCase() + rawMonth.substring(1).toLowerCase() + "," + targetYearMonth.getYear();
+            if (useSecuredService) {
+                String autoMonthName = expenseDto.getMonthName();
+                if ((autoMonthName == null || autoMonthName.isBlank()) && targetYearMonth != null) {
+                    String rawMonth = targetYearMonth.getMonth().name();
+                    autoMonthName = rawMonth.substring(0, 1).toUpperCase() + rawMonth.substring(1).toLowerCase() + "," + targetYearMonth.getYear();
+                }
+                Long monthId = monthService.createMonth(MonthDto.builder()
+                        .name(autoMonthName)
+                        .userId(user.getId())
+                        .yearMonth(targetYearMonth)
+                        .earning(0.0) // Default earning
+                        .copyPreviousCategories(true)
+                        .build());
+                month = monthRepository.findById(monthId).orElseThrow(
+                        () -> new InvalidRequestException("Couldn't create new month")
+                );
+            } else {
+                month = monthService.getOrCreateMonthEntity(user, targetYearMonth);
             }
-            Long monthId = monthService.createMonth(MonthDto.builder()
-                    .name(autoMonthName)
-                    .userId(user.getId())
-                    .yearMonth(targetYearMonth)
-                    .earning(0.0) // Default earning
-                    .copyPreviousCategories(true)
-                    .build());
-            month = monthRepository.findById(monthId).orElseThrow(
-                    () -> new InvalidRequestException("Couldn't create new month")
-            );
         } else {
             month = monthOptional.get();
         }
@@ -82,13 +93,23 @@ public class ExpenseService {
             // Use case-insensitive lookup for category names
             category = categoryRepository.findByNameIgnoreCaseAndMonthIdAndUserId(expenseDto.getCategoryName(), month.getId(), user.getId());
             if(category.isEmpty()){
-                Long categoryId = categoryService.createCategory(CategoryDto.builder()
-                        .name(expenseDto.getCategoryName())
-                        .userId(user.getId())
-                        .monthName(month.getName() + "," + month.getYear())
-                        .yearMonth(targetYearMonth)
-                        .build());
-                category = categoryRepository.findById(categoryId);
+                if (useSecuredService) {
+                    Long categoryId = categoryService.createCategory(CategoryDto.builder()
+                            .name(expenseDto.getCategoryName())
+                            .userId(user.getId())
+                            .monthName(month.getName() + "," + month.getYear())
+                            .yearMonth(targetYearMonth)
+                            .build());
+                    category = categoryRepository.findById(categoryId);
+                } else {
+                    Category newCat = categoryRepository.save(Category.builder()
+                            .name(expenseDto.getCategoryName().trim())
+                            .user(user)
+                            .month(month)
+                            .alertSentPct(0)
+                            .build());
+                    category = Optional.of(newCat);
+                }
             }
         }
 
@@ -114,7 +135,11 @@ public class ExpenseService {
         expense.setPaymentMode(resolvedMode);
         expense.setCreditCard(resolvedCard);
         applyReimbursementFields(expense, expenseDto.getReimbursableAmount(), expenseDto.getReimbursed(), expenseDto.getReimbursedDate());
-        return expenseRepository.save(expense).getId();
+        Expense saved = expenseRepository.save(expense);
+        if (saved.getCategory() != null) {
+            categoryService.evaluateBudgetAlert(saved.getCategory());
+        }
+        return saved.getId();
     }
 
     public ExpenseDto updateExpense(ExpenseDto expenseDto, Long expenseId){
@@ -218,6 +243,9 @@ public class ExpenseService {
         }
 
         Expense expense = expenseRepository.save(existingExpense);
+        if (expense.getCategory() != null) {
+            categoryService.evaluateBudgetAlert(expense.getCategory());
+        }
         return mapEntityToDTo(expense);
     }
 

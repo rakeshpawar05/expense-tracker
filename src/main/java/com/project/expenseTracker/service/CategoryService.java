@@ -34,6 +34,7 @@ public class CategoryService {
     private MonthService monthService;
     private ExpenseRepository expenseRepository;
     private SavingRepository savingRepository;
+    private EmailService emailService;
     private SecurityUtils securityUtils;
 
     public Long createCategory(CategoryDto categoryDto){
@@ -48,6 +49,12 @@ public class CategoryService {
         }
         Category category = mapDtoToEntity(null, categoryDto, user, month);
         category.setName(cleanName);
+        if (categoryDto.getMonthlyBudget() != null && categoryDto.getMonthlyBudget() > 0) {
+            category.setMonthlyBudget(categoryDto.getMonthlyBudget());
+        } else {
+            category.setMonthlyBudget(null);
+        }
+        category.setAlertSentPct(0);
         return categoryRepository.save(category).getId();
     }
 
@@ -65,8 +72,52 @@ public class CategoryService {
             }
             existingCategory.setName(cleanName);
         }
+        if (Boolean.TRUE.equals(categoryDto.getClearBudget())) {
+            existingCategory.setMonthlyBudget(null);
+            existingCategory.setAlertSentPct(0);
+        } else if (categoryDto.getMonthlyBudget() != null) {
+            Integer nextBudget = categoryDto.getMonthlyBudget() > 0 ? categoryDto.getMonthlyBudget() : null;
+            if (!Objects.equals(nextBudget, existingCategory.getMonthlyBudget())) {
+                existingCategory.setMonthlyBudget(nextBudget);
+                existingCategory.setAlertSentPct(0);
+            }
+        }
         Category category = categoryRepository.save(existingCategory);
         return mapEntityToDto(category);
+    }
+
+    public void evaluateBudgetAlert(Category category) {
+        if (category == null || category.getMonthlyBudget() == null || category.getMonthlyBudget() <= 0) {
+            return;
+        }
+        List<Expense> expenses = expenseRepository.findByCategoryId(category.getId());
+        int netSpent = expenses == null ? 0 : expenses.stream().mapToInt(Expense::getNetAmount).sum();
+        double pct = (netSpent * 100.0) / category.getMonthlyBudget();
+
+        int crossedThreshold = pct >= 100.0 ? 100 : (pct >= 80.0 ? 80 : 0);
+        int previousThreshold = category.getAlertSentPct() != null ? category.getAlertSentPct() : 0;
+        if (crossedThreshold <= previousThreshold || crossedThreshold == 0) {
+            return;
+        }
+
+        User user = category.getUser();
+        if (user == null || !user.isEmailVerified() || !user.isBudgetAlertsEnabled()) {
+            return;
+        }
+        String monthLabel = MonthService.formatMonthDisplayName(category.getMonth());
+        boolean sent = emailService.sendBudgetAlertEmail(
+                user.getEmail(),
+                user.getName(),
+                category.getName(),
+                monthLabel != null ? monthLabel : "this month",
+                netSpent,
+                category.getMonthlyBudget(),
+                crossedThreshold
+        );
+        if (sent) {
+            category.setAlertSentPct(crossedThreshold);
+            categoryRepository.save(category);
+        }
     }
 
     public CategoryDto getCategoryById(Long id) {
@@ -94,14 +145,22 @@ public class CategoryService {
 
         return categories.stream().map(category -> {
             Long monthId = category.getMonth().getId();
-            List<ExpenseDto> catExpenses = expensesByCatId.getOrDefault(category.getId(), Collections.emptyList()).stream()
+            List<Expense> rawMonthExpenses = expensesByCatId.getOrDefault(category.getId(), Collections.emptyList()).stream()
                     .filter(e -> e.getMonth() != null && monthId.equals(e.getMonth().getId()))
+                    .toList();
+            List<ExpenseDto> catExpenses = rawMonthExpenses.stream()
                     .map(ExpenseService::mapEntityToDTo)
                     .toList();
             List<SavingDto> catSavings = savingsByCatId.getOrDefault(category.getId(), Collections.emptyList()).stream()
                     .filter(s -> s.getMonth() != null && monthId.equals(s.getMonth().getId()))
                     .map(SavingService::mapEntityToDTo)
                     .toList();
+
+            double spentAmount = rawMonthExpenses.stream().mapToDouble(Expense::getNetAmount).sum();
+            Integer budget = category.getMonthlyBudget();
+            Double budgetPct = (budget != null && budget > 0)
+                    ? Math.round((spentAmount * 1000.0) / budget) / 10.0
+                    : null;
 
             return CategoryDto.builder()
                     .id(category.getId())
@@ -111,6 +170,10 @@ public class CategoryService {
                             ? YearMonth.of(category.getMonth().getYearNum(), category.getMonth().getMonthNum())
                             : null)
                     .userId(category.getUser().getId())
+                    .monthlyBudget(budget)
+                    .spentAmount(spentAmount)
+                    .budgetPercent(budgetPct)
+                    .alertSentPct(category.getAlertSentPct())
                     .expenses(catExpenses)
                     .savings(catSavings)
                     .build();
@@ -150,6 +213,17 @@ public class CategoryService {
 
     public static CategoryDto mapEntityToDto(Category category){
         Long monthId = category.getMonth() != null ? category.getMonth().getId() : null;
+        List<Expense> scopedExpenses = category.getExpenses() != null
+                ? category.getExpenses().stream()
+                        .filter(expense -> expense.getMonth() != null && Objects.equals(expense.getMonth().getId(), monthId))
+                        .toList()
+                : Collections.emptyList();
+        double spentAmount = scopedExpenses.stream().mapToDouble(Expense::getNetAmount).sum();
+        Integer budget = category.getMonthlyBudget();
+        Double budgetPct = (budget != null && budget > 0)
+                ? Math.round((spentAmount * 1000.0) / budget) / 10.0
+                : null;
+
         return CategoryDto.builder()
                 .id(category.getId())
                 .name(category.getName())
@@ -158,11 +232,11 @@ public class CategoryService {
                         ? YearMonth.of(category.getMonth().getYearNum(), category.getMonth().getMonthNum())
                         : null)
                 .userId(category.getUser().getId())
-                .expenses(category.getExpenses() != null
-                        ? category.getExpenses().stream()
-                                .filter(expense -> expense.getMonth() != null && Objects.equals(expense.getMonth().getId(), monthId))
-                                .map(ExpenseService::mapEntityToDTo).toList()
-                        : Collections.emptyList())
+                .monthlyBudget(budget)
+                .spentAmount(spentAmount)
+                .budgetPercent(budgetPct)
+                .alertSentPct(category.getAlertSentPct())
+                .expenses(scopedExpenses.stream().map(ExpenseService::mapEntityToDTo).toList())
                 .savings(category.getSavings() != null
                         ? category.getSavings().stream()
                                 .filter(saving -> saving.getMonth() != null && Objects.equals(saving.getMonth().getId(), monthId))

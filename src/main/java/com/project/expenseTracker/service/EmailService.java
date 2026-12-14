@@ -78,6 +78,78 @@ public class EmailService {
                 </div>
                 """.formatted(safeName, actionDescription, otp);
 
+        if (!sendHtmlEmail(toEmail, recipientName, subject, htmlContent, true)) {
+            throw new InvalidRequestException("Unable to send email right now. Please try again shortly.");
+        }
+    }
+
+    public boolean sendBudgetAlertEmail(
+            String toEmail,
+            String recipientName,
+            String categoryName,
+            String monthLabel,
+            int spentAmount,
+            int budgetAmount,
+            int thresholdPct) {
+        if (brevoApiKey == null || brevoApiKey.isBlank() || senderEmail == null || senderEmail.isBlank()) {
+            return false;
+        }
+        String safeName = (recipientName != null && !recipientName.isBlank()) ? escapeHtml(recipientName) : "there";
+        String safeCategory = escapeHtml(categoryName);
+        String badgeColor = thresholdPct >= 100 ? "#f43f5e" : "#f59e0b";
+        String headline = thresholdPct >= 100
+                ? "Budget Limit Exceeded for " + categoryName
+                : "80% Budget Warning for " + categoryName;
+        String htmlContent = """
+                <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background:#090d16; color:#e2e8f0; padding:32px 16px;">
+                  <div style="max-width:480px; margin:0 auto; background:#0f172a; border:1px solid #1e293b; border-radius:16px; padding:28px;">
+                    <span style="display:inline-block; padding:4px 10px; border-radius:999px; background:%s; color:#fff; font-size:11px; font-weight:700; margin-bottom:14px;">%d%% THRESHOLD REACHED</span>
+                    <p style="font-size:14px; color:#cbd5e1; margin:0 0 10px;">Hi %s,</p>
+                    <p style="font-size:13px; color:#94a3b8; line-height:1.6; margin:0 0 18px;">
+                      Your <strong>%s</strong> spending in <strong>%s</strong> has reached <strong>₹%,d</strong> of your <strong>₹%,d</strong> monthly budget.
+                    </p>
+                    <p style="font-size:12px; color:#64748b; margin:0;">You can adjust category budgets or alert preferences anytime in ExpenseFlow.</p>
+                  </div>
+                </div>
+                """.formatted(badgeColor, thresholdPct, safeName, safeCategory, escapeHtml(monthLabel), spentAmount, budgetAmount);
+        return sendHtmlEmail(toEmail, recipientName, headline, htmlContent, false);
+    }
+
+    public boolean sendSubscriptionReminderEmail(
+            String toEmail,
+            String recipientName,
+            String subscriptionName,
+            int amount,
+            String dueDate,
+            String paymentMethod) {
+        if (brevoApiKey == null || brevoApiKey.isBlank() || senderEmail == null || senderEmail.isBlank()) {
+            return false;
+        }
+        String safeName = (recipientName != null && !recipientName.isBlank()) ? escapeHtml(recipientName) : "there";
+        String safeSub = escapeHtml(subscriptionName);
+        String safeMethod = paymentMethod != null && !paymentMethod.isBlank() ? escapeHtml(paymentMethod) : "AutoPay";
+        String subject = "Upcoming Renewal: " + subscriptionName + " (₹" + amount + " on " + dueDate + ")";
+        String htmlContent = """
+                <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background:#090d16; color:#e2e8f0; padding:32px 16px;">
+                  <div style="max-width:480px; margin:0 auto; background:#0f172a; border:1px solid #1e293b; border-radius:16px; padding:28px;">
+                    <span style="display:inline-block; padding:4px 10px; border-radius:999px; background:#6366f1; color:#fff; font-size:11px; font-weight:700; margin-bottom:14px;">RENEWAL REMINDER</span>
+                    <p style="font-size:14px; color:#cbd5e1; margin:0 0 10px;">Hi %s,</p>
+                    <p style="font-size:13px; color:#94a3b8; line-height:1.6; margin:0 0 16px;">
+                      Your recurring bill <strong>%s</strong> for <strong>₹%,d</strong> (%s) is scheduled for <strong>%s</strong>.
+                    </p>
+                    <p style="font-size:12px; color:#64748b; margin:0;">Manage renewal reminders and auto-logging on the Subscriptions page in ExpenseFlow.</p>
+                  </div>
+                </div>
+                """.formatted(safeName, safeSub, amount, safeMethod, escapeHtml(dueDate));
+        return sendHtmlEmail(toEmail, recipientName, subject, htmlContent, false);
+    }
+
+    private boolean sendHtmlEmail(
+            String toEmail,
+            String recipientName,
+            String subject,
+            String htmlContent,
+            boolean throwOnFailure) {
         Map<String, Object> payload = Map.of(
                 "sender", Map.of("name", senderName, "email", senderEmail),
                 "to", List.of(Map.of("email", toEmail, "name", recipientName != null ? recipientName : toEmail)),
@@ -98,13 +170,21 @@ public class EmailService {
             );
             if (!response.getStatusCode().is2xxSuccessful()) {
                 log.error("Brevo API returned non-2xx status {} for {}", response.getStatusCode(), toEmail);
-                throw new InvalidRequestException("Failed to send verification email. Please try again.");
+                if (throwOnFailure) {
+                    throw new InvalidRequestException("Failed to send verification email. Please try again.");
+                }
+                return false;
             }
+            return true;
         } catch (InvalidRequestException ex) {
-            throw ex;
+            if (throwOnFailure) throw ex;
+            return false;
         } catch (Exception ex) {
             log.error("Error calling Brevo API for {}", toEmail, ex);
-            throw new InvalidRequestException("Unable to send email right now. Please try again shortly.");
+            if (throwOnFailure) {
+                throw new InvalidRequestException("Unable to send email right now. Please try again shortly.");
+            }
+            return false;
         }
     }
 

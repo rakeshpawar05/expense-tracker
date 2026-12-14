@@ -1,6 +1,7 @@
 package com.project.expenseTracker.controller;
 
 import com.project.expenseTracker.dto.DashboardDto;
+import com.project.expenseTracker.dto.MonthlyTrendDto;
 import com.project.expenseTracker.service.DashboardService;
 import lombok.AllArgsConstructor;
 import org.springframework.security.core.Authentication;
@@ -8,6 +9,7 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.YearMonth;
+import java.util.List;
 
 @RestController
 @RequestMapping("/api/dashboard")
@@ -28,6 +30,13 @@ public class DashboardController {
             @RequestParam(name = "userId") Long userId,
             @RequestParam(name = "yearMonth") YearMonth yearMonth) {
         return dashboardService.getDashboardData(userId, yearMonth);
+    }
+
+    @GetMapping("/trends")
+    public List<MonthlyTrendDto> getMonthlyTrends(
+            @RequestParam(name = "userId") Long userId,
+            @RequestParam(name = "months", required = false, defaultValue = "12") Integer months) {
+        return dashboardService.getMonthlyTrends(userId, months);
     }
 }
 

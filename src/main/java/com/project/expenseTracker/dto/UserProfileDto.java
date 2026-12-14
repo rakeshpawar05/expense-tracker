@@ -13,6 +13,8 @@ public class UserProfileDto {
     private String name;
     private String email;
     private boolean emailVerified;
+    private boolean budgetAlertsEnabled;
+    private boolean subscriptionRemindersEnabled;
     private long totalMonths;
     private long totalExpenses;
     private long totalSubscriptions;

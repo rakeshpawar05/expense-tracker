@@ -37,4 +37,8 @@ public class SavingDto {
 
     @NotNull(message = "userId is required")
     private Long userId;
+
+    private Long savingGoalId;
+
+    private String savingGoalName;
 }

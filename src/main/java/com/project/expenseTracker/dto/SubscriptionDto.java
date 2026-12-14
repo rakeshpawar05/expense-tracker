@@ -27,6 +27,10 @@ public class SubscriptionDto {
     private String lastBilledDate;
     private String nextDueDate;
     private String notes;
+    private boolean autoLog;
+    private boolean reminderEmailEnabled;
+    private Long creditCardId;
+    private String creditCardName;
 
     @NotNull(message = "userId is required")
     private Long userId;
