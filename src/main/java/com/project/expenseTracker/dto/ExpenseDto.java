@@ -1,5 +1,6 @@
 package com.project.expenseTracker.dto;
 
+import com.project.expenseTracker.enums.PaymentMode;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -37,4 +38,10 @@ public class ExpenseDto {
 
     @NotNull(message = "userId is required")
     private Long userId;
+
+    private PaymentMode paymentMode;
+
+    private Long creditCardId;
+
+    private String creditCardName;
 }

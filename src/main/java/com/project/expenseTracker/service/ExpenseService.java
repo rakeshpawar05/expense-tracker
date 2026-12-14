@@ -7,6 +7,7 @@ import com.project.expenseTracker.dto.ExpenseFeedDto;
 import com.project.expenseTracker.dto.ExpenseFeedResponseDto;
 import com.project.expenseTracker.dto.ExpenseSearchResponseDto;
 import com.project.expenseTracker.entity.*;
+import com.project.expenseTracker.enums.PaymentMode;
 import com.project.expenseTracker.exception.InvalidRequestException;
 import com.project.expenseTracker.exception.ResourceNotFoundException;
 import com.project.expenseTracker.repository.*;
@@ -33,6 +34,7 @@ public class ExpenseService {
     private final MonthService monthService;
     private final CategoryService categoryService;
     private final EventRepository eventRepository;
+    private final CreditCardRepository creditCardRepository;
     private final SecurityUtils securityUtils;
 
     public long createExpense(ExpenseDto expenseDto) {
@@ -100,7 +102,13 @@ public class ExpenseService {
             }
         }
 
+        CreditCard resolvedCard = resolveCreditCard(user.getId(), expenseDto.getPaymentMode(), expenseDto.getCreditCardId());
+        PaymentMode resolvedMode = resolvedCard != null ? PaymentMode.CREDIT_CARD
+                : (expenseDto.getPaymentMode() != null ? expenseDto.getPaymentMode() : PaymentMode.BANK);
+
         Expense expense = mapDtoToEntity(null, expenseDto, month, category.orElse(null), user, event.orElse(null));
+        expense.setPaymentMode(resolvedMode);
+        expense.setCreditCard(resolvedCard);
         return expenseRepository.save(expense).getId();
     }
 
@@ -178,8 +186,41 @@ public class ExpenseService {
             existingExpense.setEvent(null);
         }
 
+        if (expenseDto.getPaymentMode() != null || expenseDto.getCreditCardId() != null) {
+            CreditCard resolvedCard = resolveCreditCard(
+                    existingExpense.getUser().getId(),
+                    expenseDto.getPaymentMode(),
+                    expenseDto.getCreditCardId()
+            );
+            PaymentMode resolvedMode = resolvedCard != null ? PaymentMode.CREDIT_CARD
+                    : (expenseDto.getPaymentMode() != null ? expenseDto.getPaymentMode() : PaymentMode.BANK);
+            existingExpense.setPaymentMode(resolvedMode);
+            existingExpense.setCreditCard(resolvedCard);
+        }
+
         Expense expense = expenseRepository.save(existingExpense);
         return mapEntityToDTo(expense);
+    }
+
+    private CreditCard resolveCreditCard(Long userId, PaymentMode paymentMode, Long creditCardId) {
+        if (paymentMode == PaymentMode.BANK) {
+            return null;
+        }
+        if (creditCardId == null) {
+            if (paymentMode == PaymentMode.CREDIT_CARD) {
+                throw new InvalidRequestException("Please select a credit card");
+            }
+            return null;
+        }
+        CreditCard card = creditCardRepository.findById(creditCardId)
+                .orElseThrow(() -> new ResourceNotFoundException("Credit card not found"));
+        if (!card.getUser().getId().equals(userId)) {
+            throw new InvalidRequestException("Credit card does not belong to user");
+        }
+        if (card.isArchived()) {
+            throw new InvalidRequestException("Cannot link expense to an archived credit card");
+        }
+        return card;
     }
 
     public ExpenseDto getExpenseById(Long id){
@@ -345,6 +386,9 @@ public class ExpenseService {
                 .eventName(expense.getEvent() != null ? expense.getEvent().getName() : null)
                 .categoryName(expense.getCategory() != null ? expense.getCategory().getName() : null)
                 .userId(expense.getUser().getId())
+                .paymentMode(expense.getPaymentMode() != null ? expense.getPaymentMode() : PaymentMode.BANK)
+                .creditCardId(expense.getCreditCard() != null ? expense.getCreditCard().getId() : null)
+                .creditCardName(expense.getCreditCard() != null ? expense.getCreditCard().getName() : null)
                 .build();
     }
 
@@ -401,7 +445,8 @@ public class ExpenseService {
 
     public ExpenseFeedResponseDto getExpenseFeedWithCursor(Long userId, YearMonth yearMonth, String cursor,
                                                            Integer limit, String fromDate, String toDate, 
-                                                           Long categoryId, Long eventId) {
+                                                           Long categoryId, Long eventId,
+                                                           PaymentMode paymentMode, Long creditCardId) {
         securityUtils.verifyUserAccess(userId);
         // Validate user exists
         userRepository.findById(userId).orElseThrow(
@@ -434,7 +479,7 @@ public class ExpenseService {
         // Fetch expenses with cursor pagination (limit + 1 to detect if there are more items)
         List<Expense> expenses = expenseRepository.findFeedWithCursor(
                 userId, monthId, cursorDate, cursorId, fromDate, toDate, categoryId, eventId,
-                PageRequest.of(0, limit + 1)
+                paymentMode, creditCardId, PageRequest.of(0, limit + 1)
         );
 
         // Check if there are more items
@@ -489,6 +534,9 @@ public class ExpenseService {
                 .monthName(MonthService.formatMonthDisplayName(expense.getMonth()))
                 .categoryName(expense.getCategory() != null ? expense.getCategory().getName() : null)
                 .eventName(expense.getEvent() != null ? expense.getEvent().getName() : null)
+                .paymentMode(expense.getPaymentMode() != null ? expense.getPaymentMode() : PaymentMode.BANK)
+                .creditCardId(expense.getCreditCard() != null ? expense.getCreditCard().getId() : null)
+                .creditCardName(expense.getCreditCard() != null ? expense.getCreditCard().getName() : null)
                 .build();
     }
 }

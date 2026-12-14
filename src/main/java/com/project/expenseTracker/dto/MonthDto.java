@@ -35,4 +35,9 @@ public class MonthDto {
 
     private List<SavingDto> savings;
 
+    private Double bankExpenseTotal;
+    private Double creditCardExpenseTotal;
+    private Double cardBillsPaidTotal;
+    private Double cashFlowBalance;
+
 }

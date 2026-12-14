@@ -3,6 +3,7 @@ package com.project.expenseTracker.controller;
 import com.project.expenseTracker.dto.ExpenseDto;
 import com.project.expenseTracker.dto.ExpenseFeedResponseDto;
 import com.project.expenseTracker.dto.ExpenseSearchResponseDto;
+import com.project.expenseTracker.enums.PaymentMode;
 import com.project.expenseTracker.service.ExpenseService;
 import jakarta.validation.Valid;
 import lombok.AllArgsConstructor;
@@ -88,7 +89,11 @@ public class ExpenseController {
             @RequestParam(name = "fromDate", required = false) String fromDate,
             @RequestParam(name = "toDate", required = false) String toDate,
             @RequestParam(name = "categoryId", required = false) Long categoryId,
-            @RequestParam(name = "eventId", required = false) Long eventId) {
-        return expenseService.getExpenseFeedWithCursor(userId, yearMonth, cursor, limit, fromDate, toDate, categoryId, eventId);
+            @RequestParam(name = "eventId", required = false) Long eventId,
+            @RequestParam(name = "paymentMode", required = false) PaymentMode paymentMode,
+            @RequestParam(name = "creditCardId", required = false) Long creditCardId) {
+        return expenseService.getExpenseFeedWithCursor(
+                userId, yearMonth, cursor, limit, fromDate, toDate, categoryId, eventId, paymentMode, creditCardId
+        );
     }
 }

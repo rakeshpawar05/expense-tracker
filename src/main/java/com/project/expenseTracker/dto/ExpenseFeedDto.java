@@ -1,5 +1,6 @@
 package com.project.expenseTracker.dto;
 
+import com.project.expenseTracker.enums.PaymentMode;
 import lombok.*;
 
 import java.time.YearMonth;
@@ -25,6 +26,12 @@ public class ExpenseFeedDto {
     private String categoryName;
     
     private String eventName;
+
+    private PaymentMode paymentMode;
+
+    private Long creditCardId;
+
+    private String creditCardName;
 
 }
 

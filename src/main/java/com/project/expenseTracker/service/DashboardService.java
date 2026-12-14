@@ -1,12 +1,16 @@
 package com.project.expenseTracker.service;
 
 import com.project.expenseTracker.dto.CategorySummaryDto;
+import com.project.expenseTracker.dto.CreditCardOverviewResponseDto;
 import com.project.expenseTracker.dto.DashboardDto;
 import com.project.expenseTracker.dto.ExpenseDto;
+import com.project.expenseTracker.entity.CreditCardPayment;
 import com.project.expenseTracker.entity.Expense;
 import com.project.expenseTracker.entity.Month;
 import com.project.expenseTracker.entity.User;
+import com.project.expenseTracker.enums.PaymentMode;
 import com.project.expenseTracker.exception.ResourceNotFoundException;
+import com.project.expenseTracker.repository.CreditCardPaymentRepository;
 import com.project.expenseTracker.repository.ExpenseRepository;
 import com.project.expenseTracker.repository.UserRepository;
 import com.project.expenseTracker.security.SecurityUtils;
@@ -25,6 +29,8 @@ public class DashboardService {
     private final MonthService monthService;
     private final ExpenseService expenseService;
     private final ExpenseRepository expenseRepository;
+    private final CreditCardPaymentRepository creditCardPaymentRepository;
+    private final CreditCardService creditCardService;
     private final SecurityUtils securityUtils;
 
     /**
@@ -36,6 +42,9 @@ public class DashboardService {
         User user = userRepository.findById(userId).orElseThrow(
                 () -> new ResourceNotFoundException("User not found")
         );
+
+        CreditCardOverviewResponseDto cardOverview = creditCardService.getCardsOverview(userId);
+        boolean hasCreditCards = cardOverview.getCards() != null && !cardOverview.getCards().isEmpty();
 
         Optional<Month> monthOptional = monthService.getMonthByUserIdAndYearMonth(userId, yearMonth);
         if (monthOptional.isEmpty()) {
@@ -49,6 +58,13 @@ public class DashboardService {
                     .topExpenses(Collections.emptyList())
                     .categoryBreakdown(Collections.emptyList())
                     .totalTransactions(0)
+                    .bankExpenseTotal(0.0)
+                    .creditCardExpenseTotal(0.0)
+                    .cardBillsPaidTotal(0.0)
+                    .cashFlowBalance(0.0)
+                    .totalCardUnpaidDue(cardOverview.getTotalUnpaidDue())
+                    .nearestCardDueDate(cardOverview.getNearestDueDate())
+                    .hasCreditCards(hasCreditCards)
                     .build();
         }
 
@@ -56,13 +72,25 @@ public class DashboardService {
 
         // Get all expenses for the month in a single JOIN FETCH query (avoids lazy N+1 category/event lookups)
         List<Expense> monthExpenses = expenseRepository.findAllByMonthIdInWithDetails(List.of(month.getId()));
-        
+        List<CreditCardPayment> monthCardPayments = creditCardPaymentRepository.findByUserIdAndMonthId(userId, month.getId());
+
         // Calculate totals
         Double totalEarning = month.getEarning() != null ? month.getEarning() : 0.0;
-        Double totalExpense = monthExpenses.stream()
+        double bankExpenseTotal = monthExpenses.stream()
+                .filter(e -> e.getPaymentMode() != PaymentMode.CREDIT_CARD)
                 .mapToDouble(e -> e.getAmount() != null ? e.getAmount() : 0.0)
                 .sum();
+        double creditCardExpenseTotal = monthExpenses.stream()
+                .filter(e -> e.getPaymentMode() == PaymentMode.CREDIT_CARD)
+                .mapToDouble(e -> e.getAmount() != null ? e.getAmount() : 0.0)
+                .sum();
+        double cardBillsPaidTotal = monthCardPayments.stream()
+                .mapToDouble(p -> p.getAmountPaid() != null ? p.getAmountPaid() : 0.0)
+                .sum();
+
+        Double totalExpense = bankExpenseTotal + creditCardExpenseTotal;
         Double balance = totalEarning - totalExpense;
+        double cashFlowBalance = totalEarning - bankExpenseTotal - cardBillsPaidTotal;
 
         // Get top 5 expenses
         List<ExpenseDto> topExpenses = monthExpenses.stream()
@@ -84,6 +112,13 @@ public class DashboardService {
                 .topExpenses(topExpenses)
                 .categoryBreakdown(categoryBreakdown)
                 .totalTransactions(monthExpenses.size())
+                .bankExpenseTotal(bankExpenseTotal)
+                .creditCardExpenseTotal(creditCardExpenseTotal)
+                .cardBillsPaidTotal(cardBillsPaidTotal)
+                .cashFlowBalance(cashFlowBalance)
+                .totalCardUnpaidDue(cardOverview.getTotalUnpaidDue())
+                .nearestCardDueDate(cardOverview.getNearestDueDate())
+                .hasCreditCards(hasCreditCards)
                 .build();
     }
 

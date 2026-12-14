@@ -1,13 +1,16 @@
 package com.project.expenseTracker.service;
 
 import com.project.expenseTracker.dto.MonthDto;
+import com.project.expenseTracker.entity.CreditCardPayment;
 import com.project.expenseTracker.entity.Expense;
 import com.project.expenseTracker.entity.Month;
 import com.project.expenseTracker.entity.User;
+import com.project.expenseTracker.enums.PaymentMode;
 import com.project.expenseTracker.exception.DuplicateResourceException;
 import com.project.expenseTracker.exception.InvalidRequestException;
 import com.project.expenseTracker.exception.ResourceNotFoundException;
 import com.project.expenseTracker.repository.CategoryRepository;
+import com.project.expenseTracker.repository.CreditCardPaymentRepository;
 import com.project.expenseTracker.repository.ExpenseRepository;
 import com.project.expenseTracker.repository.MonthRepository;
 import com.project.expenseTracker.repository.SavingRepository;
@@ -39,6 +42,7 @@ public class MonthService {
     private final CategoryRepository categoryRepository;
     private final ExpenseRepository expenseRepository;
     private final SavingRepository savingRepository;
+    private final CreditCardPaymentRepository creditCardPaymentRepository;
     private final SecurityUtils securityUtils;
 
     public Long createMonth(MonthDto monthDto){
@@ -95,8 +99,19 @@ public class MonthService {
                                 Collectors.mapping(ExpenseService::mapEntityToDTo, Collectors.toList())
                         ));
 
+        Map<Long, Double> cardBillsPaidByMonthId =
+                creditCardPaymentRepository.findByUserIdAndMonthIdIn(userId, monthIds).stream()
+                        .collect(Collectors.groupingBy(
+                                p -> p.getMonth().getId(),
+                                Collectors.summingDouble(p -> p.getAmountPaid() != null ? p.getAmountPaid() : 0.0)
+                        ));
+
         return months.stream()
-                .map(month -> mapEntityToSummaryDto(month, expensesByMonthId.getOrDefault(month.getId(), Collections.emptyList())))
+                .map(month -> mapEntityToSummaryDto(
+                        month,
+                        expensesByMonthId.getOrDefault(month.getId(), Collections.emptyList()),
+                        cardBillsPaidByMonthId.getOrDefault(month.getId(), 0.0)
+                ))
                 .toList();
     }
 
@@ -105,6 +120,7 @@ public class MonthService {
         Month month = monthRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Month not found"));
         securityUtils.verifyUserAccess(month.getUser().getId());
+        creditCardPaymentRepository.deleteByMonthId(id);
         expenseRepository.deleteByMonthId(id);
         savingRepository.deleteByMonthId(id);
         categoryRepository.deleteByMonthId(id);
@@ -161,7 +177,17 @@ public class MonthService {
         }
     }
 
-    private static MonthDto mapEntityToSummaryDto(Month month, List<com.project.expenseTracker.dto.ExpenseDto> expenses) {
+    private static MonthDto mapEntityToSummaryDto(Month month, List<com.project.expenseTracker.dto.ExpenseDto> expenses, double cardBillsPaid) {
+        double bankExpenses = expenses.stream()
+                .filter(e -> e.getPaymentMode() != PaymentMode.CREDIT_CARD)
+                .mapToDouble(e -> e.getAmount() != null ? e.getAmount() : 0.0)
+                .sum();
+        double cardExpenses = expenses.stream()
+                .filter(e -> e.getPaymentMode() == PaymentMode.CREDIT_CARD)
+                .mapToDouble(e -> e.getAmount() != null ? e.getAmount() : 0.0)
+                .sum();
+        double earning = month.getEarning() != null ? month.getEarning() : 0.0;
+
         return MonthDto.builder()
                 .id(month.getId())
                 .name(formatMonthDisplayName(month))
@@ -173,6 +199,10 @@ public class MonthService {
                 .categories(Collections.emptyList())
                 .expenses(expenses)
                 .savings(Collections.emptyList())
+                .bankExpenseTotal(bankExpenses)
+                .creditCardExpenseTotal(cardExpenses)
+                .cardBillsPaidTotal(cardBillsPaid)
+                .cashFlowBalance(earning - bankExpenses - cardBillsPaid)
                 .build();
     }
 

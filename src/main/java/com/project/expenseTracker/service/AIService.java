@@ -11,10 +11,13 @@ import com.project.expenseTracker.dto.ExpenseDto;
 import com.project.expenseTracker.dto.IntentResult;
 import com.project.expenseTracker.dto.ParsedExpenseDto;
 import com.project.expenseTracker.entity.Category;
+import com.project.expenseTracker.entity.CreditCard;
 import com.project.expenseTracker.entity.Event;
 import com.project.expenseTracker.entity.Expense;
 import com.project.expenseTracker.entity.Month;
+import com.project.expenseTracker.enums.PaymentMode;
 import com.project.expenseTracker.repository.CategoryRepository;
+import com.project.expenseTracker.repository.CreditCardRepository;
 import com.project.expenseTracker.repository.EventRepository;
 import com.project.expenseTracker.repository.ExpenseRepository;
 import com.project.expenseTracker.security.SecurityUtils;
@@ -41,6 +44,7 @@ public class AIService {
     private final CategoryRepository categoryRepository;
     private final EventRepository eventRepository;
     private final ExpenseRepository expenseRepository;
+    private final CreditCardRepository creditCardRepository;
     private final AIIntentService aiIntentService;
     private final AIResponseService aiResponseService;
     private final SecurityUtils securityUtils;
@@ -77,12 +81,48 @@ public class AIService {
             }
         }
 
-        return aiResponseService.parseExpenseText(
+        ParsedExpenseDto parsed = aiResponseService.parseExpenseText(
                 request.getText(),
                 effectiveDate,
                 availableCategories,
                 availableEvents
         );
+
+        applyCreditCardHint(parsed, request.getUserId(), request.getText());
+        return parsed;
+    }
+
+    private void applyCreditCardHint(ParsedExpenseDto parsed, Long userId, String rawText) {
+        if (parsed == null || userId == null || rawText == null || rawText.isBlank()) {
+            return;
+        }
+        String lower = rawText.toLowerCase();
+        List<CreditCard> cards = creditCardRepository.findByUserIdAndArchivedFalseOrderByIdAsc(userId);
+        if (cards == null || cards.isEmpty()) {
+            return;
+        }
+
+        for (CreditCard card : cards) {
+            boolean matchesName = card.getName() != null && lower.contains(card.getName().toLowerCase());
+            boolean matchesBank = card.getBankName() != null && !card.getBankName().isBlank()
+                    && lower.contains(card.getBankName().toLowerCase());
+            boolean matchesDigits = card.getLast4Digits() != null && !card.getLast4Digits().isBlank()
+                    && lower.contains(card.getLast4Digits().toLowerCase());
+            if (matchesName || matchesBank || matchesDigits) {
+                parsed.setPaymentMode(PaymentMode.CREDIT_CARD);
+                parsed.setCreditCardId(card.getId());
+                parsed.setCreditCardName(card.getName());
+                return;
+            }
+        }
+
+        if (lower.contains("credit card") || lower.matches(".*\\bcc\\b.*")) {
+            parsed.setPaymentMode(PaymentMode.CREDIT_CARD);
+            if (cards.size() == 1) {
+                parsed.setCreditCardId(cards.get(0).getId());
+                parsed.setCreditCardName(cards.get(0).getName());
+            }
+        }
     }
 
     public AICategoryInsightDto getCategoryInsight(Long userId, Long categoryId, String categoryName, YearMonth requestedYm) {

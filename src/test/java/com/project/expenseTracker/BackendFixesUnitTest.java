@@ -2,9 +2,14 @@ package com.project.expenseTracker;
 
 import com.project.expenseTracker.dto.CategoryDto;
 import com.project.expenseTracker.dto.ChangeEmailRequest;
+import com.project.expenseTracker.dto.CreditCardOverviewResponseDto;
+import com.project.expenseTracker.dto.CreditCardPaymentDto;
+import com.project.expenseTracker.dto.CreditCardSummaryDto;
+import com.project.expenseTracker.dto.DashboardDto;
 import com.project.expenseTracker.dto.EventDto;
 import com.project.expenseTracker.dto.ExpenseDto;
 import com.project.expenseTracker.dto.ExpenseSearchResponseDto;
+import com.project.expenseTracker.dto.RecordCardPaymentRequest;
 import com.project.expenseTracker.dto.UpdatePasswordRequest;
 import com.project.expenseTracker.dto.UpdateProfileRequest;
 import com.project.expenseTracker.dto.UserDto;
@@ -12,7 +17,9 @@ import com.project.expenseTracker.dto.UserProfileDto;
 import com.project.expenseTracker.dto.VerifyEmailOtpRequest;
 import com.project.expenseTracker.dto.VerifyEmailResponse;
 import com.project.expenseTracker.entity.*;
+import com.project.expenseTracker.enums.BillAdjustmentType;
 import com.project.expenseTracker.enums.OtpPurpose;
+import com.project.expenseTracker.enums.PaymentMode;
 import com.project.expenseTracker.exception.DuplicateResourceException;
 import com.project.expenseTracker.exception.GlobalExceptionHandler;
 import com.project.expenseTracker.exception.InvalidRequestException;
@@ -39,14 +46,17 @@ import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.crypto.bcrypt.BCryptPasswordEncoder;
 import org.springframework.test.util.ReflectionTestUtils;
 
+import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.YearMonth;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.*;
 
 @ExtendWith(MockitoExtension.class)
@@ -59,12 +69,16 @@ class BackendFixesUnitTest {
     @Mock private EventRepository eventRepository;
     @Mock private SavingRepository savingRepository;
     @Mock private SubscriptionRepository subscriptionRepository;
+    @Mock private CreditCardRepository creditCardRepository;
+    @Mock private CreditCardPaymentRepository creditCardPaymentRepository;
     @Mock private OtpTokenRepository otpTokenRepository;
     @Mock private EmailService emailService;
     @Mock private OtpService otpService;
     @Mock private JwtService jwtService;
     @Mock private MonthService monthService;
     @Mock private CategoryService categoryService;
+    @Mock private ExpenseService expenseService;
+    @Mock private CreditCardService creditCardService;
 
     @AfterEach
     void clearSecurityContext() {
@@ -105,7 +119,7 @@ class BackendFixesUnitTest {
         SecurityUtils utils = new SecurityUtils();
         ExpenseService service = new ExpenseService(
                 expenseRepository, monthRepository, categoryRepository, userRepository,
-                monthService, categoryService, eventRepository, utils
+                monthService, categoryService, eventRepository, creditCardRepository, utils
         );
 
         User user = User.builder().id(1L).name("Test").email("t@e.com").password("pw").build();
@@ -142,7 +156,7 @@ class BackendFixesUnitTest {
         SecurityUtils utils = new SecurityUtils();
         ExpenseService service = new ExpenseService(
                 expenseRepository, monthRepository, categoryRepository, userRepository,
-                monthService, categoryService, eventRepository, utils
+                monthService, categoryService, eventRepository, creditCardRepository, utils
         );
 
         User user = User.builder().id(2L).name("U2").email("u2@e.com").password("pw").build();
@@ -215,7 +229,8 @@ class BackendFixesUnitTest {
     void monthService_deleteMonthById_deletesChildrenBeforeCategoriesAndMonth() {
         SecurityUtils utils = new SecurityUtils();
         MonthService svc = new MonthService(
-                monthRepository, userRepository, categoryRepository, expenseRepository, savingRepository, utils
+                monthRepository, userRepository, categoryRepository, expenseRepository, savingRepository,
+                creditCardPaymentRepository, utils
         );
 
         User user = User.builder().id(1L).name("U").email("u@e.com").password("pw").build();
@@ -224,7 +239,8 @@ class BackendFixesUnitTest {
 
         svc.deleteMonthById(15L);
 
-        InOrder order = inOrder(expenseRepository, savingRepository, categoryRepository, monthRepository);
+        InOrder order = inOrder(creditCardPaymentRepository, expenseRepository, savingRepository, categoryRepository, monthRepository);
+        order.verify(creditCardPaymentRepository).deleteByMonthId(15L);
         order.verify(expenseRepository).deleteByMonthId(15L);
         order.verify(savingRepository).deleteByMonthId(15L);
         order.verify(categoryRepository).deleteByMonthId(15L);
@@ -410,5 +426,169 @@ class BackendFixesUnitTest {
         ResponseEntity<Map<String, Object>> disabledResp =
                 handler.handleDisabledException(new DisabledException("User is disabled"));
         assertEquals(HttpStatus.FORBIDDEN, disabledResp.getStatusCode());
+    }
+
+    @Test
+    void creditCardService_cycleMathAndAdjustments_handlePartialEmiAndCashback() {
+        SecurityUtils utils = new SecurityUtils();
+        CreditCardService svc = new CreditCardService(
+                creditCardRepository, creditCardPaymentRepository, expenseRepository,
+                categoryRepository, userRepository, monthService, utils
+        );
+
+        User user = User.builder().id(1L).name("Rakesh").email("r@e.com").password("pw").build();
+        UserInfoDetails principal = new UserInfoDetails(1L, "r@e.com", "pw", true);
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities()));
+
+        CreditCard card = CreditCard.builder()
+                .id(10L)
+                .name("HDFC Millennia")
+                .creditLimit(100000)
+                .billingCycleDay(15)
+                .dueDay(5)
+                .user(user)
+                .build();
+
+        Expense e1 = Expense.builder().id(1L).amount(12000).date("2026-12-10").paymentMode(PaymentMode.CREDIT_CARD).creditCard(card).user(user).build();
+        Expense e2 = Expense.builder().id(2L).amount(8000).date("2026-12-14").paymentMode(PaymentMode.CREDIT_CARD).creditCard(card).user(user).build();
+        Expense e3 = Expense.builder().id(3L).amount(5000).date("2026-12-20").paymentMode(PaymentMode.CREDIT_CARD).creditCard(card).user(user).build();
+
+        CreditCardSummaryDto summaryBeforePay = svc.computeSummaryForDate(
+                card, List.of(e1, e2, e3), Collections.emptyList(), LocalDate.of(2026, 12, 25));
+
+        assertEquals(20000, summaryBeforePay.getStatementDue());
+        assertEquals(5000, summaryBeforePay.getUnbilledAmount());
+        assertEquals(25000, summaryBeforePay.getTotalUnpaid());
+        assertEquals("2026-12", summaryBeforePay.getCycleKey());
+        assertEquals("2027-01-05", summaryBeforePay.getNextDueDate());
+
+        // Record Jan payment of 22500 with +2500 EMI adjustment
+        Month janMonth = Month.builder().id(202L).name("January").year(2027).yearNum(2027).monthNum(1).user(user).build();
+        Category emiCat = Category.builder().id(55L).name("EMI").month(janMonth).user(user).build();
+
+        when(creditCardRepository.findById(10L)).thenReturn(Optional.of(card));
+        when(monthService.getOrCreateMonthEntity(user, YearMonth.of(2027, 1))).thenReturn(janMonth);
+        when(categoryRepository.findByNameIgnoreCaseAndMonthIdAndUserId("EMI", 202L, 1L)).thenReturn(Optional.of(emiCat));
+        when(expenseRepository.save(any(Expense.class))).thenAnswer(inv -> {
+            Expense ex = inv.getArgument(0);
+            ex.setId(99L);
+            return ex;
+        });
+        when(creditCardPaymentRepository.save(any(CreditCardPayment.class))).thenAnswer(inv -> {
+            CreditCardPayment p = inv.getArgument(0);
+            p.setId(301L);
+            return p;
+        });
+
+        CreditCardPaymentDto paymentDto = svc.recordPayment(1L, 10L, RecordCardPaymentRequest.builder()
+                .amountPaid(22500)
+                .paymentDate("2027-01-05")
+                .adjustmentAmount(2500)
+                .adjustmentType(BillAdjustmentType.EMI)
+                .adjustmentCategoryName("EMI")
+                .build());
+
+        assertEquals(99L, paymentDto.getAdjustmentExpenseId());
+        assertEquals(22500, paymentDto.getAmountPaid());
+        assertEquals(0, paymentDto.getStatementCreditAmount());
+
+        // Cashback credit (-500) with partial cash 4500 clears remaining 5000 charge
+        CreditCardPayment cashbackPay = CreditCardPayment.builder()
+                .id(302L).amountPaid(4500).statementCreditAmount(500)
+                .paymentDate("2027-02-05").creditCard(card).month(janMonth).user(user).build();
+        CreditCardPayment emiPay = CreditCardPayment.builder()
+                .id(301L).amountPaid(22500).statementCreditAmount(0)
+                .paymentDate("2027-01-05").creditCard(card).month(janMonth).user(user).build();
+        Expense emiExpense = Expense.builder().id(99L).amount(2500).date("2027-01-05").paymentMode(PaymentMode.CREDIT_CARD).creditCard(card).user(user).build();
+
+        CreditCardSummaryDto afterAll = svc.computeSummaryForDate(
+                card, List.of(e1, e2, e3, emiExpense), List.of(emiPay, cashbackPay), LocalDate.of(2027, 2, 6));
+        assertEquals(0, afterAll.getTotalUnpaid());
+        assertEquals(0, afterAll.getStatementDue());
+    }
+
+    @Test
+    void creditCardService_autopayScheduler_recordsDueStatementOnceIdempotently() {
+        SecurityUtils utils = new SecurityUtils();
+        CreditCardService svc = new CreditCardService(
+                creditCardRepository, creditCardPaymentRepository, expenseRepository,
+                categoryRepository, userRepository, monthService, utils
+        );
+
+        User user = User.builder().id(1L).name("U").email("u@e.com").password("pw").build();
+        CreditCard card = CreditCard.builder()
+                .id(11L).name("ICICI Coral").billingCycleDay(31).dueDay(15)
+                .autoSettle(true).archived(false).user(user).build();
+        Month jan = Month.builder().id(5L).name("January").year(2027).yearNum(2027).monthNum(1).user(user).build();
+        Expense decSpend = Expense.builder().id(77L).amount(10000).date("2026-12-20")
+                .paymentMode(PaymentMode.CREDIT_CARD).creditCard(card).user(user).build();
+
+        when(creditCardRepository.findByAutoSettleTrueAndArchivedFalse()).thenReturn(List.of(card));
+        when(expenseRepository.findAllByCreditCardId(11L)).thenReturn(List.of(decSpend));
+        when(creditCardPaymentRepository.findAllByCreditCardIdWithDetails(11L)).thenReturn(Collections.emptyList());
+        when(creditCardPaymentRepository.existsByCreditCardIdAndStatementCycleKey(11L, "2026-12"))
+                .thenReturn(false)
+                .thenReturn(true);
+        when(monthService.getOrCreateMonthEntity(user, YearMonth.of(2027, 1))).thenReturn(jan);
+        when(creditCardPaymentRepository.save(any(CreditCardPayment.class))).thenAnswer(inv -> {
+            CreditCardPayment p = inv.getArgument(0);
+            p.setId(88L);
+            return p;
+        });
+
+        LocalDate dueDate = LocalDate.of(2027, 1, 15);
+        svc.processDueAutopayments(dueDate);
+        svc.processDueAutopayments(dueDate);
+
+        verify(creditCardPaymentRepository, times(1)).save(argThat(p ->
+                p.isAutoSettled() && p.getAmountPaid() == 10000 && "2026-12".equals(p.getStatementCycleKey())));
+    }
+
+    @Test
+    void dashboardService_separatesAccrualAndCashFlowWithoutDoubleCounting() {
+        SecurityUtils utils = new SecurityUtils();
+        DashboardService svc = new DashboardService(
+                userRepository, monthService, expenseService, expenseRepository,
+                creditCardPaymentRepository, creditCardService, utils
+        );
+
+        User user = User.builder().id(1L).name("U").email("u@e.com").password("pw").build();
+        UserInfoDetails principal = new UserInfoDetails(1L, "u@e.com", "pw", true);
+        SecurityContextHolder.getContext().setAuthentication(
+                new UsernamePasswordAuthenticationToken(principal, null, principal.getAuthorities()));
+
+        Month jan = Month.builder().id(20L).name("January").year(2027).yearNum(2027).monthNum(1).earning(90000.0).user(user).build();
+        CreditCard card = CreditCard.builder().id(10L).name("HDFC").user(user).build();
+
+        Expense upiExpense = Expense.builder().id(1L).description("Rent").amount(30000).date("2027-01-02")
+                .month(jan).user(user).paymentMode(PaymentMode.BANK).build();
+        Expense ccExpense = Expense.builder().id(2L).description("Flight").amount(10000).date("2027-01-08")
+                .month(jan).user(user).paymentMode(PaymentMode.CREDIT_CARD).creditCard(card).build();
+        CreditCardPayment decBillPaidInJan = CreditCardPayment.builder()
+                .id(50L).amountPaid(20000).statementCreditAmount(0).paymentDate("2027-01-05")
+                .creditCard(card).month(jan).user(user).build();
+
+        when(userRepository.findById(1L)).thenReturn(Optional.of(user));
+        when(creditCardService.getCardsOverview(1L)).thenReturn(CreditCardOverviewResponseDto.builder()
+                .cards(List.of(CreditCardSummaryDto.builder().id(10L).name("HDFC").totalUnpaid(10000).build()))
+                .totalUnpaidDue(10000)
+                .nearestDueDate("2027-02-15")
+                .build());
+        when(monthService.getMonthByUserIdAndYearMonth(1L, YearMonth.of(2027, 1))).thenReturn(Optional.of(jan));
+        when(expenseRepository.findAllByMonthIdInWithDetails(List.of(20L))).thenReturn(List.of(upiExpense, ccExpense));
+        when(creditCardPaymentRepository.findByUserIdAndMonthId(1L, 20L)).thenReturn(List.of(decBillPaidInJan));
+
+        DashboardDto dto = svc.getDashboardData(1L, YearMonth.of(2027, 1));
+
+        assertEquals(90000.0, dto.getTotalEarning());
+        assertEquals(40000.0, dto.getTotalExpense()); // 30k UPI + 10k Jan CC (20k Dec bill NOT double-counted)
+        assertEquals(50000.0, dto.getBalance());      // Accrual surplus
+        assertEquals(30000.0, dto.getBankExpenseTotal());
+        assertEquals(10000.0, dto.getCreditCardExpenseTotal());
+        assertEquals(20000.0, dto.getCardBillsPaidTotal());
+        assertEquals(40000.0, dto.getCashFlowBalance()); // 90k - 30k UPI - 20k CC bill paid
+        assertEquals(10000, dto.getTotalCardUnpaidDue());
+        assertTrue(dto.isHasCreditCards());
     }
 }

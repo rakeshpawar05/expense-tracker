@@ -34,6 +34,7 @@ public interface ExpenseRepository extends JpaRepository<Expense, Long> {
     join fetch e.month m
     left join fetch e.category c
     left join fetch e.event ev
+    left join fetch e.creditCard cc
     join fetch e.user u
     where (:monthNum is null or m.monthNum=:monthNum)
     and (:yearNum is null or m.yearNum=:yearNum)
@@ -53,6 +54,7 @@ public interface ExpenseRepository extends JpaRepository<Expense, Long> {
     join fetch e.month m
     left join fetch e.category c
     left join fetch e.event ev
+    left join fetch e.creditCard cc
     join fetch e.user u
     where e.user.id=:userId
     and (:monthId is null or e.month.id=:monthId)
@@ -61,16 +63,20 @@ public interface ExpenseRepository extends JpaRepository<Expense, Long> {
     and (:toDate is null or e.date <= :toDate)
     and (:categoryId is null or e.category.id=:categoryId)
     and (:eventId is null or e.event.id=:eventId)
+    and (:paymentMode is null or e.paymentMode=:paymentMode)
+    and (:creditCardId is null or cc.id=:creditCardId)
     order by e.date desc, e.id desc
     """)
     List<Expense> findFeedWithCursor(Long userId, Long monthId, String cursorDate, Long cursorId, String fromDate,
-                                     String toDate, Long categoryId, Long eventId, Pageable pageable);
+                                     String toDate, Long categoryId, Long eventId, PaymentMode paymentMode,
+                                     Long creditCardId, Pageable pageable);
 
     @Query("""
     select e from Expense e
     join fetch e.month m
     left join fetch e.category c
     left join fetch e.event ev
+    left join fetch e.creditCard cc
     join fetch e.user u
     where e.user.id=:userId
     and (:monthId is null or e.month.id=:monthId)
@@ -102,6 +108,7 @@ public interface ExpenseRepository extends JpaRepository<Expense, Long> {
     join fetch e.month m
     left join fetch e.category c
     left join fetch e.event ev
+    left join fetch e.creditCard cc
     join fetch e.user u
     where m.id in :monthIds
     """)
@@ -112,6 +119,7 @@ public interface ExpenseRepository extends JpaRepository<Expense, Long> {
     join fetch e.month m
     join fetch e.category c
     left join fetch e.event ev
+    left join fetch e.creditCard cc
     join fetch e.user u
     where c.id in :categoryIds
     """)
@@ -122,6 +130,7 @@ public interface ExpenseRepository extends JpaRepository<Expense, Long> {
     join fetch e.month m
     left join fetch e.category c
     join fetch e.event ev
+    left join fetch e.creditCard cc
     join fetch e.user u
     where ev.id in :eventIds
     """)

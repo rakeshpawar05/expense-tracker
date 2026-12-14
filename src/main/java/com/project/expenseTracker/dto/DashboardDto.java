@@ -21,6 +21,13 @@ public class DashboardDto {
     private List<ExpenseDto> topExpenses;
     private List<CategorySummaryDto> categoryBreakdown;
     private Integer totalTransactions;
+    private Double bankExpenseTotal;
+    private Double creditCardExpenseTotal;
+    private Double cardBillsPaidTotal;
+    private Double cashFlowBalance;
+    private Integer totalCardUnpaidDue;
+    private String nearestCardDueDate;
+    private boolean hasCreditCards;
 
 }
 
