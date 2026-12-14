@@ -39,5 +39,6 @@ public class MonthDto {
     private Double creditCardExpenseTotal;
     private Double cardBillsPaidTotal;
     private Double cashFlowBalance;
+    private Boolean copyPreviousCategories;
 
 }

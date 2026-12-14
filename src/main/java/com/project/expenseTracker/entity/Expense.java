@@ -55,4 +55,21 @@ public class Expense {
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "credit_card_id")
     private CreditCard creditCard;
+
+    @Builder.Default
+    @Column(name = "reimbursable_amount", nullable = false)
+    private Integer reimbursableAmount = 0;
+
+    @Builder.Default
+    @Column(nullable = false)
+    private boolean reimbursed = false;
+
+    @Column(name = "reimbursed_date", length = 20)
+    private String reimbursedDate;
+
+    public int getNetAmount() {
+        int gross = amount != null ? amount : 0;
+        int reimb = reimbursableAmount != null ? Math.min(gross, Math.max(0, reimbursableAmount)) : 0;
+        return Math.max(0, gross - reimb);
+    }
 }

@@ -44,4 +44,12 @@ public class ExpenseDto {
     private Long creditCardId;
 
     private String creditCardName;
+
+    private Integer reimbursableAmount;
+
+    private Boolean reimbursed;
+
+    private String reimbursedDate;
+
+    private Integer netAmount;
 }

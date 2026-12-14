@@ -36,6 +36,14 @@ public class User {
     @Column(name = "account_enabled", nullable = false)
     private boolean accountEnabled = true;
 
+    @Builder.Default
+    @Column(name = "budget_alerts_enabled", nullable = false)
+    private boolean budgetAlertsEnabled = false;
+
+    @Builder.Default
+    @Column(name = "subscription_reminders_enabled", nullable = false)
+    private boolean subscriptionRemindersEnabled = false;
+
 //    private Double earning;
 
     @JsonBackReference

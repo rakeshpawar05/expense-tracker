@@ -1,6 +1,7 @@
 package com.project.expenseTracker.service;
 
 import com.project.expenseTracker.dto.MonthDto;
+import com.project.expenseTracker.entity.Category;
 import com.project.expenseTracker.entity.CreditCardPayment;
 import com.project.expenseTracker.entity.Expense;
 import com.project.expenseTracker.entity.Month;
@@ -59,7 +60,11 @@ public class MonthService {
             throw new DuplicateResourceException("Month already exist");
         }
         Month month = mapDtoToEntity(null, monthDto, user);
-        return monthRepository.save(month).getId();
+        Month saved = monthRepository.save(month);
+        if (Boolean.TRUE.equals(monthDto.getCopyPreviousCategories())) {
+            copyPreviousMonthCategoriesAndBudgets(user, saved);
+        }
+        return saved.getId();
     }
 
     public static String getMonthName(String name) {
@@ -246,14 +251,84 @@ public class MonthService {
     public Month getOrCreateMonthEntity(User user, YearMonth yearMonth) {
         YearMonth target = yearMonth != null ? yearMonth : YearMonth.now();
         return monthRepository.findByMonthNumAndYearNumAndUserId(target.getMonthValue(), target.getYear(), user.getId())
-                .orElseGet(() -> monthRepository.save(Month.builder()
-                        .name(formatMonthTitleCase(target.getMonth()))
-                        .year(target.getYear())
-                        .yearNum(target.getYear())
-                        .monthNum(target.getMonthValue())
-                        .earning(0.0)
+                .orElseGet(() -> {
+                    Month created = monthRepository.save(Month.builder()
+                            .name(formatMonthTitleCase(target.getMonth()))
+                            .year(target.getYear())
+                            .yearNum(target.getYear())
+                            .monthNum(target.getMonthValue())
+                            .earning(0.0)
+                            .user(user)
+                            .build());
+                    copyPreviousMonthCategoriesAndBudgets(user, created);
+                    return created;
+                });
+    }
+
+    @Transactional
+    public int copyCategoriesFromPreviousMonth(Long monthId) {
+        Month target = monthRepository.findById(monthId)
+                .orElseThrow(() -> new ResourceNotFoundException("Month not found"));
+        securityUtils.verifyUserAccess(target.getUser().getId());
+        return copyPreviousMonthCategoriesAndBudgets(target.getUser(), target);
+    }
+
+    @Transactional
+    public int copyCategoriesFromPreviousMonthForYearMonth(Long userId, YearMonth yearMonth) {
+        securityUtils.verifyUserAccess(userId);
+        User user = userRepository.findById(userId)
+                .orElseThrow(() -> new ResourceNotFoundException("User not found"));
+        Month target = getOrCreateMonthEntity(user, yearMonth);
+        return copyPreviousMonthCategoriesAndBudgets(user, target);
+    }
+
+    public int copyPreviousMonthCategoriesAndBudgets(User user, Month targetMonth) {
+        if (user == null || targetMonth == null || targetMonth.getYearNum() == null || targetMonth.getMonthNum() == null) {
+            return 0;
+        }
+        YearMonth targetYm = YearMonth.of(targetMonth.getYearNum(), targetMonth.getMonthNum());
+        List<Month> allMonths = monthRepository.findByUserId(user.getId());
+        if (allMonths == null || allMonths.isEmpty()) {
+            return 0;
+        }
+
+        Optional<Month> prevMonthOpt = allMonths.stream()
+                .filter(m -> m.getId() != null && !m.getId().equals(targetMonth.getId()))
+                .filter(m -> m.getYearNum() != null && m.getMonthNum() != null)
+                .filter(m -> YearMonth.of(m.getYearNum(), m.getMonthNum()).isBefore(targetYm))
+                .max(java.util.Comparator.comparing(m -> YearMonth.of(m.getYearNum(), m.getMonthNum())));
+
+        if (prevMonthOpt.isEmpty()) {
+            return 0;
+        }
+
+        List<Category> prevCategories = categoryRepository.findByMonthId(prevMonthOpt.get().getId());
+        if (prevCategories == null || prevCategories.isEmpty()) {
+            return 0;
+        }
+
+        List<Category> existingTargetCategories = categoryRepository.findByMonthId(targetMonth.getId());
+        java.util.Set<String> existingNames = existingTargetCategories == null ? java.util.Set.of()
+                : existingTargetCategories.stream()
+                        .map(c -> c.getName().trim().toLowerCase())
+                        .collect(Collectors.toSet());
+
+        List<Category> toInsert = prevCategories.stream()
+                .filter(c -> c.getName() != null && !existingNames.contains(c.getName().trim().toLowerCase()))
+                .map(c -> Category.builder()
+                        .name(c.getName().trim())
+                        .monthlyBudget(c.getMonthlyBudget())
+                        .alertSentPct(0)
+                        .month(targetMonth)
                         .user(user)
-                        .build()));
+                        .build())
+                .toList();
+
+        if (toInsert.isEmpty()) {
+            return 0;
+        }
+        categoryRepository.saveAll(toInsert);
+        return toInsert.size();
     }
 
 }

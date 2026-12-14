@@ -1,5 +1,6 @@
 package com.project.expenseTracker.config;
 
+import com.project.expenseTracker.security.AuthRateLimitFilter;
 import com.project.expenseTracker.security.JwtAuthFilter;
 import com.project.expenseTracker.service.UserService;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -35,6 +36,9 @@ public class SecurityConfig {
     private JwtAuthFilter authFilter;
 
     @Autowired
+    private AuthRateLimitFilter authRateLimitFilter;
+
+    @Autowired
     private UserService userService;
 
     @Bean
@@ -56,6 +60,7 @@ public class SecurityConfig {
                         .sessionCreationPolicy(SessionCreationPolicy.STATELESS)
                 )
                 .authenticationProvider(authenticationProvider())
+                .addFilterBefore(authRateLimitFilter, UsernamePasswordAuthenticationFilter.class)
                 .addFilterBefore(authFilter, UsernamePasswordAuthenticationFilter.class);
 
         return http.build();

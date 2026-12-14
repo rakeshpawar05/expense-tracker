@@ -23,6 +23,13 @@ public class Category {
     @Column(nullable = false)
     private String name;
 
+    @Column(name = "monthly_budget")
+    private Integer monthlyBudget;
+
+    @Builder.Default
+    @Column(name = "alert_sent_pct", nullable = false)
+    private Integer alertSentPct = 0;
+
     @JsonManagedReference
     @ManyToOne
     @JoinColumn(name = "user_id", nullable = false)

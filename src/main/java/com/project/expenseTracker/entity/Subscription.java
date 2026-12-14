@@ -52,6 +52,22 @@ public class Subscription {
     @Column(columnDefinition = "TEXT")
     private String notes;
 
+    @Builder.Default
+    @Column(name = "auto_log", nullable = false)
+    private boolean autoLog = false;
+
+    @Builder.Default
+    @Column(name = "reminder_email_enabled", nullable = false)
+    private boolean reminderEmailEnabled = false;
+
+    @Column(name = "last_reminder_cycle", length = 20)
+    private String lastReminderCycle;
+
+    @JsonManagedReference
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "credit_card_id")
+    private CreditCard creditCard;
+
     @JsonManagedReference
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "user_id", nullable = false)

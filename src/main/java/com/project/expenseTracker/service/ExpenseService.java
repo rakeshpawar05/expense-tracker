@@ -12,15 +12,18 @@ import com.project.expenseTracker.exception.InvalidRequestException;
 import com.project.expenseTracker.exception.ResourceNotFoundException;
 import com.project.expenseTracker.repository.*;
 import com.project.expenseTracker.security.SecurityUtils;
+import jakarta.transaction.Transactional;
 import lombok.AllArgsConstructor;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 
 import java.time.LocalDate;
 import java.time.YearMonth;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 
 @Service
@@ -65,6 +68,7 @@ public class ExpenseService {
                     .userId(user.getId())
                     .yearMonth(targetYearMonth)
                     .earning(0.0) // Default earning
+                    .copyPreviousCategories(true)
                     .build());
             month = monthRepository.findById(monthId).orElseThrow(
                     () -> new InvalidRequestException("Couldn't create new month")
@@ -109,6 +113,7 @@ public class ExpenseService {
         Expense expense = mapDtoToEntity(null, expenseDto, month, category.orElse(null), user, event.orElse(null));
         expense.setPaymentMode(resolvedMode);
         expense.setCreditCard(resolvedCard);
+        applyReimbursementFields(expense, expenseDto.getReimbursableAmount(), expenseDto.getReimbursed(), expenseDto.getReimbursedDate());
         return expenseRepository.save(expense).getId();
     }
 
@@ -140,6 +145,7 @@ public class ExpenseService {
                                 .userId(existingExpense.getUser().getId())
                                 .yearMonth(newYm)
                                 .earning(0.0)
+                                .copyPreviousCategories(true)
                                 .build());
                         return monthRepository.findById(mId).orElse(currentMonth);
                     });
@@ -198,8 +204,74 @@ public class ExpenseService {
             existingExpense.setCreditCard(resolvedCard);
         }
 
+        if (expenseDto.getReimbursableAmount() != null || expenseDto.getReimbursed() != null) {
+            applyReimbursementFields(
+                    existingExpense,
+                    expenseDto.getReimbursableAmount() != null ? expenseDto.getReimbursableAmount() : existingExpense.getReimbursableAmount(),
+                    expenseDto.getReimbursed() != null ? expenseDto.getReimbursed() : existingExpense.isReimbursed(),
+                    expenseDto.getReimbursedDate() != null ? expenseDto.getReimbursedDate() : existingExpense.getReimbursedDate()
+            );
+        } else if (existingExpense.getReimbursableAmount() != null
+                && existingExpense.getAmount() != null
+                && existingExpense.getReimbursableAmount() > existingExpense.getAmount()) {
+            existingExpense.setReimbursableAmount(existingExpense.getAmount());
+        }
+
         Expense expense = expenseRepository.save(existingExpense);
         return mapEntityToDTo(expense);
+    }
+
+    @Transactional
+    public ExpenseDto toggleReimbursementSettled(Long id) {
+        Expense expense = expenseRepository.findById(id)
+                .orElseThrow(() -> new ResourceNotFoundException("Expense not found"));
+        securityUtils.verifyUserAccess(expense.getUser().getId());
+
+        int reimb = expense.getReimbursableAmount() != null ? expense.getReimbursableAmount() : 0;
+        if (reimb <= 0) {
+            throw new InvalidRequestException("This expense has no reimbursable split amount to settle");
+        }
+        boolean nextState = !expense.isReimbursed();
+        expense.setReimbursed(nextState);
+        expense.setReimbursedDate(nextState ? LocalDate.now().toString() : null);
+        return mapEntityToDTo(expenseRepository.save(expense));
+    }
+
+    @Transactional
+    public Map<String, Object> createExpensesBulk(List<ExpenseDto> expenseDtos) {
+        if (expenseDtos == null || expenseDtos.isEmpty()) {
+            throw new InvalidRequestException("No expenses provided to import");
+        }
+        if (expenseDtos.size() > 500) {
+            throw new InvalidRequestException("Cannot import more than 500 transactions in one batch");
+        }
+        List<Long> createdIds = new ArrayList<>();
+        for (ExpenseDto dto : expenseDtos) {
+            createdIds.add(createExpense(dto));
+        }
+        return Map.of(
+                "importedCount", createdIds.size(),
+                "ids", createdIds
+        );
+    }
+
+    private void applyReimbursementFields(Expense expense, Integer reimbursableAmount, Boolean reimbursed, String reimbursedDate) {
+        int gross = expense.getAmount() != null ? expense.getAmount() : 0;
+        int cleanReimb = reimbursableAmount != null ? Math.max(0, reimbursableAmount) : 0;
+        if (cleanReimb > gross) {
+            throw new InvalidRequestException("Reimbursable split amount cannot exceed total paid amount");
+        }
+        expense.setReimbursableAmount(cleanReimb);
+        if (cleanReimb == 0) {
+            expense.setReimbursed(false);
+            expense.setReimbursedDate(null);
+        } else {
+            boolean isSettled = Boolean.TRUE.equals(reimbursed);
+            expense.setReimbursed(isSettled);
+            expense.setReimbursedDate(isSettled
+                    ? (reimbursedDate != null && !reimbursedDate.isBlank() ? reimbursedDate : LocalDate.now().toString())
+                    : null);
+        }
     }
 
     private CreditCard resolveCreditCard(Long userId, PaymentMode paymentMode, Long creditCardId) {
@@ -389,6 +461,10 @@ public class ExpenseService {
                 .paymentMode(expense.getPaymentMode() != null ? expense.getPaymentMode() : PaymentMode.BANK)
                 .creditCardId(expense.getCreditCard() != null ? expense.getCreditCard().getId() : null)
                 .creditCardName(expense.getCreditCard() != null ? expense.getCreditCard().getName() : null)
+                .reimbursableAmount(expense.getReimbursableAmount() != null ? expense.getReimbursableAmount() : 0)
+                .reimbursed(expense.isReimbursed())
+                .reimbursedDate(expense.getReimbursedDate())
+                .netAmount(expense.getNetAmount())
                 .build();
     }
 
@@ -537,6 +613,10 @@ public class ExpenseService {
                 .paymentMode(expense.getPaymentMode() != null ? expense.getPaymentMode() : PaymentMode.BANK)
                 .creditCardId(expense.getCreditCard() != null ? expense.getCreditCard().getId() : null)
                 .creditCardName(expense.getCreditCard() != null ? expense.getCreditCard().getName() : null)
+                .reimbursableAmount(expense.getReimbursableAmount() != null ? expense.getReimbursableAmount() : 0)
+                .reimbursed(expense.isReimbursed())
+                .reimbursedDate(expense.getReimbursedDate())
+                .netAmount(expense.getNetAmount())
                 .build();
     }
 }

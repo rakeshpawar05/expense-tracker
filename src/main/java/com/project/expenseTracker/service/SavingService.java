@@ -57,6 +57,7 @@ public class SavingService {
                     .userId(user.getId())
                     .yearMonth(targetYearMonth)
                     .earning(0.0) // Default earning
+                    .copyPreviousCategories(true)
                     .build());
             month = monthRepository.findById(monthId).orElseThrow(
                     () -> new InvalidRequestException("Couldn't create new month")
@@ -123,6 +124,7 @@ public class SavingService {
                                         .userId(existingSaving.getUser().getId())
                                         .yearMonth(newYm)
                                         .earning(0.0)
+                                        .copyPreviousCategories(true)
                                         .build());
                                 return monthRepository.findById(mId).orElse(currentMonth);
                             });

@@ -7,10 +7,12 @@ import com.project.expenseTracker.enums.PaymentMode;
 import com.project.expenseTracker.service.ExpenseService;
 import jakarta.validation.Valid;
 import lombok.AllArgsConstructor;
+import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 
 import java.time.YearMonth;
 import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/expenses")
@@ -41,6 +43,16 @@ public class ExpenseController {
     @PostMapping
     public long createExpense(@Valid @RequestBody ExpenseDto expenseDto){
         return expenseService.createExpense(expenseDto);
+    }
+
+    @PostMapping("/bulk")
+    public ResponseEntity<Map<String, Object>> createExpensesBulk(@Valid @RequestBody List<ExpenseDto> expenses) {
+        return ResponseEntity.ok(expenseService.createExpensesBulk(expenses));
+    }
+
+    @PatchMapping("/{id}/reimbursement")
+    public ExpenseDto toggleReimbursementSettled(@PathVariable("id") Long id) {
+        return expenseService.toggleReimbursementSettled(id);
     }
 
     @PutMapping("/{id}")
